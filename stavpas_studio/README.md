@@ -106,7 +106,7 @@ Implementace: `stavpas_core/codegen.py` (převod diagramu bez AI), `stavpas_core
 
 ## Přenositelnost (běh z USB)
 
-- Aplikace se spouští přímo z flashky bez instalace, jedním spuštěním (`start.bat`, případně `stavpas_studio.py`).
+- Aplikace se spouští přímo z flashky bez instalace, jedním spuštěním (`start.bat`, na Macu `start.command`, případně `stavpas_studio.py`).
 - Python ani knihovny se na PC neinstalují. Pokud na flashce leží přenosný Python (WinPython),
   použije se ten. Jinak se použije Python nainstalovaný na PC, pokud nějaký je (jen se z něj čte).
 - Všechny soubory aplikace, model i konfigurace leží na flashce. Aplikace nezapisuje do systémových
@@ -163,20 +163,46 @@ Test `tests/test_portable.py` ověřuje, že po zapnutí přenosného režimu v�
    Model lze také zkopírovat ručně: jakýkoli soubor `.gguf` vložený do složky `model`.
 4. Hotovo. Aplikace se spouští souborem `start.bat`.
 
+### macOS (MacBook)
+
+Stejná flashka může sloužit pro Windows i pro Mac: každý systém má vlastní knihovny
+(`lib` / `lib_mac`) a vlastní llama.cpp (`ai\llama` / `ai/llama_mac`), modely `.gguf` jsou společné.
+Na flashku s modely 7B+3B se nevejde FAT32 (max. 4 GB na soubor) – použijte **exFAT**,
+ten umí Windows i Mac.
+
+1. Python: buď ho mějte na Macu (z <https://www.python.org/downloads/macos/>), nebo pro úplnou
+   přenositelnost rozbalte přenosný Python (python-build-standalone, balíček `install_only`
+   pro `aarch64-apple-darwin`) do složky `stavpas_studio/python_mac` na flashce.
+2. Na Macu s internetem spusťte `nastroje/priprav_flashku.command` (stáhne PySide6 do
+   `lib_mac/pyX.Y`, llama.cpp pro Mac do `ai/llama_mac` a modely, pokud ještě nejsou).
+3. Spouští se dvojklikem na `start.command`.
+   - Při prvním spuštění může macOS hlásit „nelze otevřít, neznámý vývojář“: klikněte na soubor
+     pravým tlačítkem → **Otevřít** → **Otevřít**. Případně v Terminálu: `bash start.command`.
+   - Na Macu s čipem Apple (M1 a novější) AI běží na grafice (Metal) a je výrazně rychlejší než
+     na PC s Intel grafikou – model 7B typicky 15–30 tok/s.
+4. Zkratky `Ctrl+…` jsou na Macu `Cmd+…`.
+
+Známá omezení na Macu (podobně jako u Windows, OS si vede vlastní záznamy): macOS si může uložit
+stav okna (Saved Application State), Terminál zapíše řádek se spuštěním do historie shellu
+uživatele a Finder ukládá na flashku skryté soubory `.DS_Store` a `._*`. Aplikace sama do
+domovské složky nic nezapisuje (HOME, TMPDIR a cache jsou přesměrované na flashku).
+
 Výsledná struktura na flashce:
 
 ```
 stavpas_studio\
-  start.bat              spuštění (bez okna konzole)
+  start.bat              spuštění na Windows (bez okna konzole)
+  start.command          spuštění na macOS (dvojklik)
   start_ladeni.bat       spuštění s viditelnou konzolí, když něco nejde
   stavpas_studio.py      vstupní bod (lze spustit i přímo)
   stavpas_core\          zdrojové kódy aplikace
   config\                výchozí konfigurace (jen se čte)
   model\                 AI model (*.gguf)           (soubor modelu není v gitu)
   ai\llama\              llama-server.exe            (není v gitu)
-  nastroje\              prostredi.bat, priprav_flashku.bat, priprav_ai.py
+  nastroje\              prostredi.bat/.sh, priprav_flashku.bat/.command, priprav_ai.py
   python\                přenosný WinPython        (není v gitu)
   lib\                   PySide6, matplotlib        (není v gitu)
+  lib_mac/, ai/llama_mac/, python_mac/   totéž pro macOS (není v gitu)
   data\                  vše, co aplikace zapisuje  (není v gitu)
     tmp\  home\  cache\  config\  logs\  projekty\  rozpracovane\  historie.py
 ```

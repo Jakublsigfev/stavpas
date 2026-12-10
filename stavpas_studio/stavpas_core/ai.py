@@ -30,7 +30,8 @@ from .verify import parse_tests, strip_tests, run_tests, failure_report
 log = logging.getLogger("stavpas")
 
 AI_DIR = os.path.join(portable.APP_DIR, "ai")
-SERVER_DIR = os.path.join(AI_DIR, "llama")
+# Windows: ai/llama, macOS: ai/llama_mac, Linux: ai/llama_linux (na jedné flashce mohou být všechny).
+SERVER_DIR = os.path.join(AI_DIR, "llama" if os.name == "nt" else "llama_" + portable.platform_tag())
 SERVER_LOG = os.path.join(portable.DIRS["logs"], "llama-server.log")
 
 PROGRAM_PROMPT = (
@@ -216,9 +217,12 @@ class AIEngine(QtCore.QObject):
         cmd += ["-m", self.model_path, "--host", "127.0.0.1", "--port", str(self.port),
                 "-c", str(self.settings.get("ai_context", 4096)), "-t", str(threads),
                 "-tb", str(max(threads, logical))]
+        gpu = sys.platform == "darwin"  # Mac: grafika Apple (Metal) sdílí rychlou paměť, výrazně zrychlí
+        if gpu:
+            cmd += ["-ngl", "99"]
         draft = self.draft_model()
         if draft:
-            cmd += ["-md", draft, "--draft-max", "16"]
+            cmd += ["-md", draft, "--draft-max", "16"] + (["-ngld", "99"] if gpu else [])
         return cmd
 
     def running(self):

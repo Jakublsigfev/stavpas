@@ -3,6 +3,10 @@ data/
 # Přenosný Python a stažené knihovny – připravují se pro každou flashku zvlášť
 python/
 lib/
+lib_mac/
+lib_linux/
+python_mac/
+python_linux/
 __pycache__/
 *.pyc
 # AI: runtime llama.cpp a soubory modelu se stahují při přípravě flashky

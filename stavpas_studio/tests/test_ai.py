@@ -189,3 +189,20 @@ def test_command_uses_draft_model_and_batch_threads(win, tmp_path):
         assert "-md" not in eng.command()
     finally:
         eng.model_path, eng._no_draft = old, False
+
+
+def test_command_uses_apple_gpu_on_mac(win, tmp_path, monkeypatch):
+    eng = win.ai_engine
+    old = eng.model_path
+    main = tmp_path / "qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+    main.write_bytes(b"x" * 10)
+    (tmp_path / "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf").write_bytes(b"x")
+    eng.model_path, eng.port = str(main), 1234
+    try:
+        monkeypatch.setattr(sys, "platform", "darwin")
+        cmd = eng.command()
+        assert cmd[cmd.index("-ngl") + 1] == "99" and "-ngld" in cmd
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert "-ngl" not in eng.command()
+    finally:
+        eng.model_path = old

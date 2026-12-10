@@ -15,11 +15,18 @@ import os
 import platform
 import re
 import sys
+import shutil
+import ssl
+import stat
+import tarfile
 import urllib.request
 import zipfile
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SERVER_DIR = os.path.join(APP_DIR, "ai", "llama")
+if os.name == "nt":
+    SERVER_DIR = os.path.join(APP_DIR, "ai", "llama")
+else:  # stejné jako ai.SERVER_DIR: ai/llama_mac, ai/llama_linux
+    SERVER_DIR = os.path.join(APP_DIR, "ai", "llama_" + ("mac" if sys.platform == "darwin" else "linux"))
 MODEL_DIR = os.path.join(APP_DIR, "model")
 TMP_DIR = os.path.join(APP_DIR, "data", "tmp")
 
@@ -43,11 +50,28 @@ MODELS = {
 RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
 
 
+def _ssl_context():
+    """Systémové certifikáty, a když žádné nejsou (Python z python.org na Macu bez
+    „Install Certificates“), certifikáty z pipu (certifi)."""
+    ctx = ssl.create_default_context()
+    if ctx.cert_store_stats().get("x509_ca"):
+        return ctx
+    for mod in ("certifi", "pip._vendor.certifi"):
+        try:
+            return ssl.create_default_context(cafile=__import__(mod, fromlist=["where"]).where())
+        except Exception:
+            continue
+    return None
+
+
+SSL = _ssl_context()
+
+
 def _download(url, dest):
     """Stáhne soubor s průběhem; nejdřív do .part, pak přejmenuje."""
     part = dest + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "stavpas-studio-setup"})
-    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as fh:
+    with urllib.request.urlopen(req, timeout=60, context=SSL) as resp, open(part, "wb") as fh:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
         while True:
@@ -68,8 +92,41 @@ def server_asset_patterns():
         arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
         return [r"bin-win-cpu-%s\.zip$" % arch, r"bin-win-avx2-%s\.zip$" % arch]
     if sys.platform == "darwin":
-        return [r"bin-macos-%s\.zip$" % ("arm64" if platform.machine() == "arm64" else "x64")]
-    return [r"bin-ubuntu-x64\.zip$"]
+        return [r"bin-macos-%s\.(zip|tar\.gz)$" % ("arm64" if platform.machine() == "arm64" else "x64")]
+    return [r"bin-ubuntu-x64\.(zip|tar\.gz)$"]
+
+
+def _extract(archive, dest):
+    """Rozbalí zip/tar.gz. Symbolické odkazy (knihovny .dylib/.so) nahradí kopiemi,
+    protože flashka s FAT/exFAT odkazy neumí."""
+    links = []
+    if archive.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for info in z.infolist():
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    links.append((info.filename, z.read(info).decode()))
+                else:
+                    z.extract(info, dest)
+    else:
+        with tarfile.open(archive) as t:
+            for m in t.getmembers():
+                if m.issym() or m.islnk():
+                    links.append((m.name, m.linkname))
+                elif m.isfile() or m.isdir():
+                    if hasattr(tarfile, "data_filter"):
+                        t.extract(m, dest, filter="data")
+                    else:
+                        t.extract(m, dest)
+    for _ in range(5):  # odkaz může vést na další odkaz
+        rest = []
+        for name, target in links:
+            src = os.path.normpath(os.path.join(dest, os.path.dirname(name), target))
+            if os.path.isfile(src):
+                os.makedirs(os.path.dirname(os.path.join(dest, name)), exist_ok=True)
+                shutil.copyfile(src, os.path.join(dest, name))
+            else:
+                rest.append((name, target))
+        links = rest
 
 
 def get_server():
@@ -81,7 +138,7 @@ def get_server():
     print("Zjišťuji poslední verzi llama.cpp…")
     req = urllib.request.Request(RELEASES, headers={"User-Agent": "stavpas-studio-setup",
                                                     "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=30, context=SSL) as resp:
         release = json.load(resp)
     assets = release.get("assets", [])
     asset = None
@@ -97,8 +154,7 @@ def get_server():
     zpath = os.path.join(TMP_DIR, asset["name"])
     _download(asset["browser_download_url"], zpath)
     os.makedirs(SERVER_DIR, exist_ok=True)
-    with zipfile.ZipFile(zpath) as z:
-        z.extractall(SERVER_DIR)
+    _extract(zpath, SERVER_DIR)
     os.remove(zpath)
     if os.name != "nt":
         for root, _dirs, files in os.walk(SERVER_DIR):

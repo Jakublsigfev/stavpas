@@ -23,7 +23,17 @@ import warnings
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DATA_DIR = os.path.join(APP_DIR, "data")
-LIB_DIR = os.path.join(APP_DIR, "lib")
+def platform_tag():
+    """Windows / macOS / Linux – každý systém má na flashce vlastní knihovny a llama.cpp."""
+    if os.name == "nt":
+        return "win"
+    return "mac" if sys.platform == "darwin" else "linux"
+
+
+# Windows: lib (WinPython má pevnou verzi). macOS/Linux: lib_mac/py3.12 – knihovny
+# s binárními částmi patří ke konkrétnímu systému i verzi Pythonu.
+LIB_DIR = (os.path.join(APP_DIR, "lib") if os.name == "nt" else
+           os.path.join(APP_DIR, "lib_" + platform_tag(), "py%d.%d" % sys.version_info[:2]))
 MODEL_DIR = os.path.join(APP_DIR, "model")
 DEFAULT_CONFIG_DIR = os.path.join(APP_DIR, "config")
 
@@ -101,7 +111,7 @@ def setup():
         sys.path[:] = [p for p in sys.path
                        if not os.path.normcase(p).startswith(os.path.normcase(_ORIGINAL_USER_SITE))]
 
-    # Knihovny přibalené na flashce (priprav_flashku.bat -> lib\).
+    # Knihovny přibalené na flashce (priprav_flashku -> lib, lib_mac/pyX.Y).
     if os.path.isdir(LIB_DIR) and LIB_DIR not in sys.path:
         sys.path.insert(1, LIB_DIR)
 

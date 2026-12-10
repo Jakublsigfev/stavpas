@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Stavpas Studio – spuštění.
 
-Spusťte start.bat (doporučeno), nebo tento soubor přímo:  python stavpas_studio.py
+Spusťte start.bat (Windows) nebo start.command (macOS), nebo tento soubor přímo:  python stavpas_studio.py
 Aplikace nic neinstaluje a všechna data ukládá do složky data vedle sebe.
 """
 
@@ -27,7 +27,8 @@ def main():
             "Stavpas Studio – chybí knihovna Qt",
             "Nepodařilo se načíst knihovnu PySide6.\n\n"
             "Na počítači, kde připravujete flashku, spusťte jednou soubor\n"
-            "nastroje\\priprav_flashku.bat – stáhne PySide6 do složky lib na flashce.\n\n"
+            + ("nastroje\\priprav_flashku.bat" if os.name == "nt" else "nastroje/priprav_flashku.command")
+            + " – stáhne PySide6 do složky %s na flashce.\n\n" % os.path.relpath(portable.LIB_DIR, APP_DIR) +
             "Používaný Python: %s" % sys.executable)
         return 1
     from stavpas_core.mainwindow import run
