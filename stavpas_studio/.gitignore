@@ -5,3 +5,6 @@ python/
 lib/
 __pycache__/
 *.pyc
+# AI: runtime llama.cpp a soubory modelu se stahují při přípravě flashky
+ai/
+model/*.gguf

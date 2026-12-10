@@ -70,6 +70,7 @@ class Interpreter(QtCore.QObject):
         self._input_queue = queue.Queue()
         self.counter = 1
         self._running_counter = 1
+        self.last_error = ""  # poslední traceback (pro AI: Najdi chybu)
         self.namespace = {}
         self.reset_namespace()
         # Výstup celé aplikace (i z vláken uživatelského kódu) jde do konzole.
@@ -148,7 +149,8 @@ class Interpreter(QtCore.QObject):
         try:
             codes = self.compile_source(source, filename)
         except (SyntaxError, ValueError, OverflowError):
-            self.write(self._format_exception(skip_frames=0), "err")
+            self.last_error = self._format_exception(skip_frames=0)
+            self.write(self.last_error, "err")
             self.finished.emit(False)
             return False
         if extra_ns:
@@ -179,7 +181,8 @@ class Interpreter(QtCore.QObject):
             self.write("\nKeyboardInterrupt – běh přerušen.\n", "err")
             ok = False
         except BaseException:
-            self.write(self._format_exception(skip_frames=1), "err")
+            self.last_error = self._format_exception(skip_frames=1)
+            self.write(self.last_error, "err")
             ok = False
         finally:
             self.finished.emit(ok)

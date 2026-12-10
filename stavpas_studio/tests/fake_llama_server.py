@@ -1,0 +1,54 @@
+"""Náhrada llama-server pro testy: stejné parametry a stejné API (/health,
+/v1/chat/completions se streamováním), místo modelu vrací pevnou odpověď."""
+
+import argparse
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ANSWER = ["Tento ", "kód ", "sčítá čísla.\n\n", "```python\n", "def secti(a, b):\n",
+          "    return a + b\n", "```\n"]
+STARTED = time.time()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path == "/health":
+            ready = time.time() - STARTED > 0.5  # jako skutečný server: chvíli "načítá model"
+            self.send_response(200 if ready else 503)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}' if ready else b'{"status":"loading"}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert body["messages"][0]["role"] == "system"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        last = body["messages"][-1]["content"]
+        tokens = list(ANSWER)
+        if "POMALU" in last:
+            tokens = ["slovo "] * 400
+        for tok in tokens:
+            chunk = {"choices": [{"delta": {"content": tok}}]}
+            self.wfile.write(("data: %s\n\n" % json.dumps(chunk)).encode())
+            self.wfile.flush()
+            time.sleep(0.01)
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-m")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int)
+    ap.add_argument("-c")
+    ap.add_argument("-t")
+    a = ap.parse_args()
+    ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()

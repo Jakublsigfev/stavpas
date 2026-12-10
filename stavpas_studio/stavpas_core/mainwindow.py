@@ -17,6 +17,7 @@ from . import APP_NAME, APP_VERSION, portable, theme, icons, dialogs
 from .config import Settings
 from .editor import EditorStack
 from .console import Interpreter, ConsoleWidget
+from .ai import AIEngine, AIPane
 from .panes import (VariableExplorer, HelpPane, PlotsPane, FilesPane, HistoryPane,
                     LogPane, QtLogHandler)
 
@@ -59,11 +60,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.files = FilesPane(self.settings.get("files_root") or portable.DIRS["projects"])
         self.history = HistoryPane()
         self.log_pane = LogPane(log_handler)
+        self.ai_engine = AIEngine(self.settings, self)
+        self.ai = AIPane(self.ai_engine, self.editor, self.interp, self.t)
 
         self.setCentralWidget(self._wrap("Editor", self.editor))
         self.docks = {}
         top = [("help", "Nápověda", self.help), ("variables", "Průzkumník proměnných", self.variables),
-               ("plots", "Grafy", self.plots), ("files", "Soubory", self.files)]
+               ("plots", "Grafy", self.plots), ("files", "Soubory", self.files),
+               ("ai", "AI asistent", self.ai)]
         bottom = [("console", "Konzole", self.console), ("history", "Historie", self.history),
                   ("log", "Log", self.log_pane)]
         for key, title, widget in top + bottom:
@@ -143,6 +147,8 @@ class MainWindow(QtWidgets.QMainWindow):
             d.show()
         self.docks["variables"].raise_()
         self.docks["console"].raise_()
+        QtCore.QTimer.singleShot(0, self.docks["variables"].raise_)
+        QtCore.QTimer.singleShot(0, self.docks["console"].raise_)
         QtCore.QTimer.singleShot(0, lambda: self.resizeDocks(
             [first_top], [max(420, self.width() // 2)], Qt.Orientation.Horizontal))
         QtCore.QTimer.singleShot(0, lambda: self.resizeDocks(
@@ -150,7 +156,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def reset_layout(self):
         self._default_layout(
-            [("help", 0, 0), ("variables", 0, 0), ("plots", 0, 0), ("files", 0, 0)],
+            [("help", 0, 0), ("variables", 0, 0), ("plots", 0, 0), ("files", 0, 0), ("ai", 0, 0)],
             [("console", 0, 0), ("history", 0, 0), ("log", 0, 0)])
 
     def _action(self, key, text, slot, shortcut=None, icon=None, tip=None):
@@ -189,6 +195,8 @@ class MainWindow(QtWidgets.QMainWindow):
         A("clear_console", "&Vymazat konzoli", self.console.clear, "Ctrl+L", "clear")
         A("reset_ns", "&Odstranit všechny proměnné", self.reset_namespace)
         A("help_obj", "Nápověda k &objektu", self.inspect_current, "Ctrl+I")
+        A("ai_ask", "Zeptat se &AI na kód", self.ask_ai, "Ctrl+Shift+A")
+        A("ai_stop", "&Vypnout AI model (uvolnit paměť)", self.ai_engine.stop_server)
         A("layout", "Výchozí &rozložení panelů", self.reset_layout)
         A("theme_dark", "&Tmavý motiv", lambda: self.apply_theme("dark"))
         A("theme_light", "&Světlý motiv", lambda: self.apply_theme("light"))
@@ -239,6 +247,10 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction(self.act["clear_console"])
         m.addAction(self.act["reset_ns"])
         m.addAction(self.act["help_obj"])
+
+        m = mb.addMenu("&AI")
+        m.addAction(self.act["ai_ask"])
+        m.addAction(self.act["ai_stop"])
 
         m = mb.addMenu("&Zobrazit")
         panes = m.addMenu("Panely")
@@ -312,6 +324,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                          % (self.t["panel"], self.t["border"]))
         self.editor.set_scheme(self.t)
         self.console.set_scheme(self.t)
+        self.ai.set_scheme(self.t)
         self.act["theme_dark"].setChecked(name == "dark")
         self.act["theme_light"].setChecked(name == "light")
 
@@ -386,6 +399,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.help.show_help(word)
             self.docks["help"].raise_()
 
+    def ask_ai(self):
+        self.docks["ai"].show()
+        self.docks["ai"].raise_()
+        self.ai.ask_about_selection()
+
     # ---- pracovní složka --------------------------------------------------
     def set_working_dir(self, path):
         path = os.path.abspath(os.path.expanduser(path.strip()))
@@ -453,6 +471,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, event):
         if self.interp.busy:
             self.interp.interrupt()
+        self.ai_engine.cancel()
+        self.ai_engine.stop_server()
         # Neuložené soubory se neztratí – zůstanou v data/rozpracovane a obnoví se při dalším spuštění.
         try:
             self.editor.save_session()

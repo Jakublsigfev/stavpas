@@ -18,13 +18,18 @@ echo.
 "%PY%" -m pip install --no-cache-dir --disable-pip-version-check --upgrade --target "%APPDIR%\lib" -r "%APPDIR%\requirements.txt"
 if errorlevel 1 goto :selhalo
 echo.
+echo Lokalni AI: stahuji llama-server a model do slozek ai a model na flashce...
+echo (parametr --maly stahne mensi model pro slabsi PC)
+"%PY%" "%APPDIR%\nastroje\priprav_ai.py" %*
+if errorlevel 1 goto :selhalo
+echo.
 echo Hotovo. Aplikaci spustte souborem start.bat.
 pause
 exit /b 0
 
 :selhalo
 echo.
-echo Instalace knihoven selhala.
+echo Priprava selhala - viz vypis vyse.
 pause
 exit /b 1
 

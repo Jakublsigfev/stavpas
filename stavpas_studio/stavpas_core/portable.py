@@ -74,6 +74,7 @@ def _env_redirects():
         "JUPYTER_CONFIG_DIR": os.path.join(home, ".jupyter"),
         "JUPYTER_DATA_DIR": os.path.join(home, ".jupyter", "data"),
         "JUPYTER_RUNTIME_DIR": os.path.join(tmp, "jupyter"),
+        "LLAMA_CACHE": os.path.join(cache, "llama"),
         "PIP_NO_CACHE_DIR": "1",
         "PIP_CACHE_DIR": os.path.join(cache, "pip"),
         "PYTHONNOUSERSITE": "1",
@@ -170,7 +171,9 @@ def portability_report():
     rows.append(("Log", LOG_FILE, is_inside_app(LOG_FILE)))
     rows.append(("Historie", HISTORY_FILE, is_inside_app(HISTORY_FILE)))
     rows.append(("Rozpracované soubory", DIRS["autosave"], is_inside_app(DIRS["autosave"])))
-    rows.append(("Model", MODEL_DIR, is_inside_app(MODEL_DIR)))
+    rows.append(("Model (GGUF)", MODEL_DIR, is_inside_app(MODEL_DIR)))
+    ai_dir = os.path.join(APP_DIR, "ai")
+    rows.append(("AI server (llama.cpp)", ai_dir, is_inside_app(ai_dir)))
     return rows
 
 

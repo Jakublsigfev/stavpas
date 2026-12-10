@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""Stáhne lokální AI na flashku: program llama.cpp (llama-server) a model GGUF.
+
+Spouští se z priprav_flashku.bat na PC s internetem. Používá jen standardní
+knihovnu Pythonu. Vše se ukládá do složek ai\\llama a model vedle aplikace.
+
+    python priprav_ai.py              # model Qwen2.5-Coder 1.5B (~1,1 GB), doporučeno
+    python priprav_ai.py --maly       # model Qwen2.5-Coder 0.5B (~0,4 GB) pro slabší PC
+    python priprav_ai.py --jen-server # jen llama-server, model zkopírujete ručně
+"""
+
+import json
+import os
+import platform
+import re
+import sys
+import urllib.request
+import zipfile
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SERVER_DIR = os.path.join(APP_DIR, "ai", "llama")
+MODEL_DIR = os.path.join(APP_DIR, "model")
+TMP_DIR = os.path.join(APP_DIR, "data", "tmp")
+
+MODELS = {
+    "stredni": ("https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/"
+                "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"),
+    "maly": ("https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/"
+             "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"),
+}
+RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+
+
+def _download(url, dest):
+    """Stáhne soubor s průběhem; nejdřív do .part, pak přejmenuje."""
+    part = dest + ".part"
+    req = urllib.request.Request(url, headers={"User-Agent": "stavpas-studio-setup"})
+    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as fh:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            fh.write(chunk)
+            done += len(chunk)
+            if total:
+                sys.stdout.write("\r  %5.1f %%  (%d / %d MB)" % (100 * done / total, done >> 20, total >> 20))
+                sys.stdout.flush()
+    os.replace(part, dest)
+    print()
+
+
+def server_asset_patterns():
+    if os.name == "nt":
+        arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+        return [r"bin-win-cpu-%s\.zip$" % arch, r"bin-win-avx2-%s\.zip$" % arch]
+    if sys.platform == "darwin":
+        return [r"bin-macos-%s\.zip$" % ("arm64" if platform.machine() == "arm64" else "x64")]
+    return [r"bin-ubuntu-x64\.zip$"]
+
+
+def get_server():
+    exe = "llama-server.exe" if os.name == "nt" else "llama-server"
+    for root, _dirs, files in os.walk(SERVER_DIR):
+        if exe in files:
+            print("llama-server už je na flashce:", os.path.join(root, exe))
+            return
+    print("Zjišťuji poslední verzi llama.cpp…")
+    req = urllib.request.Request(RELEASES, headers={"User-Agent": "stavpas-studio-setup",
+                                                    "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        release = json.load(resp)
+    assets = release.get("assets", [])
+    asset = None
+    for pattern in server_asset_patterns():
+        asset = next((a for a in assets if re.search(pattern, a["name"])), None)
+        if asset:
+            break
+    if asset is None:
+        raise SystemExit("V poslední verzi llama.cpp (%s) jsem nenašel balíček pro tento systém.\n"
+                         "Stáhněte ho ručně z https://github.com/ggml-org/llama.cpp/releases\n"
+                         "a rozbalte do %s" % (release.get("tag_name"), SERVER_DIR))
+    print("Stahuji %s (%s)…" % (asset["name"], release.get("tag_name")))
+    zpath = os.path.join(TMP_DIR, asset["name"])
+    _download(asset["browser_download_url"], zpath)
+    os.makedirs(SERVER_DIR, exist_ok=True)
+    with zipfile.ZipFile(zpath) as z:
+        z.extractall(SERVER_DIR)
+    os.remove(zpath)
+    if os.name != "nt":
+        for root, _dirs, files in os.walk(SERVER_DIR):
+            for name in files:
+                if name.startswith("llama-") or name.endswith((".so", ".dylib")):
+                    os.chmod(os.path.join(root, name), 0o755)
+    print("llama-server rozbalen do", SERVER_DIR)
+
+
+def get_model(size):
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    existing = [f for f in os.listdir(MODEL_DIR) if f.endswith(".gguf")]
+    if existing:
+        print("Model už je na flashce:", ", ".join(existing))
+        return
+    url = MODELS[size]
+    dest = os.path.join(MODEL_DIR, url.rsplit("/", 1)[-1])
+    print("Stahuji model %s…" % os.path.basename(dest))
+    _download(url, dest)
+    print("Model uložen do", dest)
+
+
+def main(argv):
+    os.makedirs(TMP_DIR, exist_ok=True)
+    get_server()
+    if "--jen-server" not in argv:
+        get_model("maly" if "--maly" in argv else "stredni")
+    print("\nAI je připravená. Model se spustí při prvním dotazu v panelu AI asistent.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
