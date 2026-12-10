@@ -74,5 +74,5 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int)
     ap.add_argument("-c")
     ap.add_argument("-t")
-    a, _ignored = ap.parse_known_args()  # -tb, -md, --draft-max … jako skutečný server
+    a, _ignored = ap.parse_known_args()  # -tb, -md, --spec-draft-n-max … jako skutečný server
     ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()

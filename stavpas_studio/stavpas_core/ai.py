@@ -223,7 +223,7 @@ class AIEngine(QtCore.QObject):
             cmd += ["-ngl", "99"]
         draft = self.draft_model()
         if draft:
-            cmd += ["-md", draft, "--draft-max", "16"] + (["-ngld", "99"] if gpu else [])
+            cmd += ["-md", draft, "--spec-draft-n-max", "16"] + (["-ngld", "99"] if gpu else [])
         return cmd
 
     def running(self):

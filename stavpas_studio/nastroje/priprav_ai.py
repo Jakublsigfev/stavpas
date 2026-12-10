@@ -47,7 +47,8 @@ MODELS = {
         HF + "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
         HF + "bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf"]),
 }
-RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+# „latest“ už není sestavení s programy (jen nightly-tag.txt) – projdou se poslední vydání.
+RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=20"
 
 
 def _ssl_context():
@@ -129,6 +130,16 @@ def _extract(archive, dest):
         links = rest
 
 
+def find_asset(releases, patterns):
+    """První (nejnovější) vydání, které má balíček pro tento systém."""
+    for release in releases:
+        for pattern in patterns:
+            asset = next((a for a in release.get("assets", []) if re.search(pattern, a["name"])), None)
+            if asset:
+                return release.get("tag_name"), asset
+    return None, None
+
+
 def get_server():
     exe = "llama-server.exe" if os.name == "nt" else "llama-server"
     for root, _dirs, files in os.walk(SERVER_DIR):
@@ -139,18 +150,13 @@ def get_server():
     req = urllib.request.Request(RELEASES, headers={"User-Agent": "stavpas-studio-setup",
                                                     "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30, context=SSL) as resp:
-        release = json.load(resp)
-    assets = release.get("assets", [])
-    asset = None
-    for pattern in server_asset_patterns():
-        asset = next((a for a in assets if re.search(pattern, a["name"])), None)
-        if asset:
-            break
+        releases = json.load(resp)
+    tag, asset = find_asset(releases, server_asset_patterns())
     if asset is None:
-        raise SystemExit("V poslední verzi llama.cpp (%s) jsem nenašel balíček pro tento systém.\n"
+        raise SystemExit("V posledních verzích llama.cpp (%s) jsem nenašel balíček pro tento systém.\n"
                          "Stáhněte ho ručně z https://github.com/ggml-org/llama.cpp/releases\n"
-                         "a rozbalte do %s" % (release.get("tag_name"), SERVER_DIR))
-    print("Stahuji %s (%s)…" % (asset["name"], release.get("tag_name")))
+                         "a rozbalte do %s" % (", ".join(r.get("tag_name", "?") for r in releases[:3]), SERVER_DIR))
+    print("Stahuji %s (%s)…" % (asset["name"], tag))
     zpath = os.path.join(TMP_DIR, asset["name"])
     _download(asset["browser_download_url"], zpath)
     os.makedirs(SERVER_DIR, exist_ok=True)
