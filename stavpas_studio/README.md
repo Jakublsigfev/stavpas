@@ -67,11 +67,6 @@ Běží na Windows přímo z flashky, bez instalace.
   syntaktických chyb. Výsledek je vidět v panelu („✔ testy 3/3 prošly“) a testy jsou jako
   komentář na konci programu. Když se testy nepodaří splnit, panel to jasně napíše.
 - Generování je deterministické (teplota 0, pevný seed): stejné zadání dá stejný program.
-- **Časový limit 4 minuty na odpověď** (`ai_time_limit` v konfiguraci, v sekundách).
-  - Před každou opravou aplikace odhadne podle délky předchozího kola, jestli se oprava stihne.
-    Když ne, skončí včas a použije verzi, která zatím prošla nejvíc testy, a napíše to.
-  - Když limit vyprší uprostřed psaní, odpověď se zastaví a použije se nejlepší dosavadní verze.
-  - Když se nestihne ani první verze, panel doporučí rychlejší model.
 - AI má pevné pokyny pro školní úlohy: `input()` s převodem typu, `print()`, jen standardní
   knihovna, ošetření okrajových případů, komentáře česky, odpověď jen kódem (rychlejší).
 
@@ -102,7 +97,7 @@ Běží na Windows přímo z flashky, bez instalace.
 - Panel AI má i **Chat** s tlačítky *Vysvětli kód*, *Najdi chybu* (přiloží poslední chybu
   z konzole), *Okomentuj*, *Vylepši* a *Vložit kód do editoru*.
 - Nastavení v `config\default_config.json`: `ai_model_file`, `ai_preload`, `ai_context`,
-  `ai_threads`, `ai_temperature`, `ai_max_tokens`, `ai_start_timeout`, `ai_tests`, `ai_draft`, `ai_time_limit`.
+  `ai_threads`, `ai_temperature`, `ai_max_tokens`, `ai_start_timeout`, `ai_tests`, `ai_draft`.
 
 Implementace: `stavpas_core/codegen.py` (převod diagramu bez AI), `stavpas_core/flowchart.py`
 (editor diagramů), `stavpas_core/ai.py` (server, model, zadání → program). Testy:
