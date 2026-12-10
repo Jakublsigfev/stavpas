@@ -1,0 +1,7 @@
+# Data vznikající za běhu (na flashce, ne v repozitáři)
+data/
+# Přenosný Python a stažené knihovny – připravují se pro každou flashku zvlášť
+python/
+lib/
+__pycache__/
+*.pyc

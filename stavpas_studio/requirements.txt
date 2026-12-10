@@ -1,0 +1,4 @@
+# Povinné: grafické rozhraní (balíček abi3 – funguje s Pythonem 3.9 a novějším)
+PySide6>=6.5
+# Volitelné: grafy v panelu Grafy
+matplotlib
