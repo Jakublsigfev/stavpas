@@ -130,3 +130,35 @@ def test_diagram_with_free_text_goes_to_ai(win):
     ed = win.editor.current()
     assert ed.display_name().startswith("diagram")
     assert "3.14 * r * r" in ed.toPlainText()
+
+
+def _max_diagram(win, out_text):
+    win.flow.from_dict({"nodes": [{"id": 1, "type": "start", "text": ""}, {"id": 2, "type": "input", "text": "a, b"},
+                                  {"id": 3, "type": "decision", "text": "a > b"},
+                                  {"id": 4, "type": "output", "text": out_text},
+                                  {"id": 5, "type": "output", "text": "b"}, {"id": 6, "type": "end", "text": ""}],
+                        "edges": [{"src": 1, "dst": 2}, {"src": 2, "dst": 3}, {"src": 3, "dst": 4, "label": "ano"},
+                                  {"src": 3, "dst": 5, "label": "ne"}, {"src": 4, "dst": 6}, {"src": 5, "dst": 6}],
+                        "input_type": "int", "ai_check": True})
+
+
+def test_diagram_checked_by_ai_unchanged(win):
+    _max_diagram(win, "a")
+    win.ai.task.clear()
+    tabs_before = win.editor.tabs.count()
+    win.flow.generate()
+    assert win.editor.tabs.count() == tabs_before + 1      # kód z pravidel je hned v editoru
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    assert win.editor.tabs.count() == tabs_before + 1      # AI nic neměnila -> žádná další záložka
+    assert "potvrdila" in win.flow.status.text()
+
+
+def test_diagram_checked_by_ai_with_fix(win):
+    _max_diagram(win, "a")
+    win.ai.task.setPlainText("CHYBA")
+    tabs_before = win.editor.tabs.count()
+    win.flow.generate()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    assert win.editor.tabs.count() == tabs_before + 2
+    assert win.editor.current().display_name().startswith("diagram_ai")
+    assert "úpravu" in win.flow.status.text()

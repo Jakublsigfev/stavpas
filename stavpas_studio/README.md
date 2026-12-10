@@ -46,6 +46,10 @@ Běží na Windows přímo z flashky, bez instalace.
   pravidel: rozhodnutí se spojenými větvemi → `if / elif / else`, rozhodnutí s návratem →
   `while`, šipka zpět z rozhodnutí na konci → `while True: … break`, výskok z cyklu uprostřed →
   `break`. Je to tedy rychlé a vždy to přesně odpovídá diagramu.
+- **Pro jistotu ověřit pomocí AI** (zapnuto ve výchozím stavu): kód z pravidel se otevře hned a AI
+  pak celý diagram zkontroluje. Pokud kód odpovídá, oznámí „AI potvrdila“. Pokud najde chybu,
+  otevře opravenou verzi vedle jako `diagram_ai.py`, abyste je mohli porovnat.
+- Tlačítko **Kód pomocí AI** nechá celý program napsat od začátku jen AI.
 - Bloky se slovním popisem (např. „spočítej obsah kruhu“) se označí červeně a jen ty dopíše AI.
   Diagram, který strukturovaně převést nejde, napíše celý AI.
 - Diagram se průběžně ukládá na flashku a lze ho uložit jako `.diagram.json` nebo PNG.

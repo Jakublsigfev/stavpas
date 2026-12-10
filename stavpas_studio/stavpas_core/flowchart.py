@@ -346,7 +346,7 @@ class FlowchartPane(QtWidgets.QWidget):
     """Panel Vývojový diagram."""
 
     code_ready = Signal(str, str)        # kód, název souboru
-    ai_requested = Signal(str, str)      # popis diagramu, návrh kódu (může být prázdný)
+    ai_requested = Signal(str, str, str)  # popis diagramu, návrh kódu, režim ("todo" | "check" | "")
 
     AUTOSAVE = os.path.join(portable.DIRS["autosave"], "diagram.json")
 
@@ -397,13 +397,19 @@ class FlowchartPane(QtWidgets.QWidget):
         gen_btn.clicked.connect(self.generate)
         ai_btn = QtWidgets.QPushButton("Kód pomocí AI")
         ai_btn.setToolTip("Celý program napíše lokální AI podle diagramu")
-        ai_btn.clicked.connect(lambda: self.ai_requested.emit(codegen.describe(self.to_dict()), ""))
+        ai_btn.clicked.connect(lambda: self.ai_requested.emit(codegen.describe(self.to_dict()), "", ""))
+        self.ai_check = QtWidgets.QCheckBox("Pro jistotu ověřit pomocí AI")
+        self.ai_check.setChecked(True)
+        self.ai_check.setToolTip("Kód z diagramu se otevře hned a AI pak celý diagram zkontroluje. "
+                                 "Když najde chybu, otevře opravenou verzi vedle.")
+        self.ai_check.toggled.connect(lambda _v: self.changed())
 
         top = QtWidgets.QHBoxLayout()
         top.setContentsMargins(4, 2, 4, 2)
         top.addWidget(QtWidgets.QLabel("Vstupy jako:"))
         top.addWidget(self.input_type)
         top.addStretch(1)
+        top.addWidget(self.ai_check)
         top.addWidget(ai_btn)
         top.addWidget(gen_btn)
 
@@ -441,7 +447,8 @@ class FlowchartPane(QtWidgets.QWidget):
         return {"nodes": [{"id": n.nid, "type": n.kind, "text": n.text, "x": n.pos().x(), "y": n.pos().y()}
                           for n in self.nodes.values()],
                 "edges": [{"src": e.src.nid, "dst": e.dst.nid, "label": e.label} for e in self.edges],
-                "input_type": self.input_type.currentData()}
+                "input_type": self.input_type.currentData(),
+                "ai_check": self.ai_check.isChecked()}
 
     def from_dict(self, data):
         self._restoring = True
@@ -459,6 +466,8 @@ class FlowchartPane(QtWidgets.QWidget):
             self._next_id = max(self.nodes, default=0) + 1
             idx = self.input_type.findData(data.get("input_type", "int"))
             self.input_type.setCurrentIndex(max(0, idx))
+            if hasattr(self, "ai_check"):
+                self.ai_check.setChecked(data.get("ai_check", self.ai_check.isChecked()))
         finally:
             self._restoring = False
 
@@ -683,18 +692,23 @@ class FlowchartPane(QtWidgets.QWidget):
             return
         except codegen.NotStructured as exc:
             self.hint("Diagram nejde převést automaticky (%s) – program napíše AI." % exc)
-            self.ai_requested.emit(codegen.describe(data), "")
+            self.ai_requested.emit(codegen.describe(data), "", "")
             return
         if problems:
             for nid in problems:
                 self.nodes[nid].problem = True
                 self.nodes[nid].update()
             self.hint("Červeně označené bloky obsahují slovní popis – kód doplní AI.")
-            self.ai_requested.emit(codegen.describe(data), code)
+            self.ai_requested.emit(codegen.describe(data), code, "todo")
             return
         name = os.path.basename(self.path).split(".")[0] + ".py" if self.path else "diagram.py"
-        self.hint("Kód vytvořen okamžitě bez AI (%d řádků)." % code.count("\n"))
         self.code_ready.emit(code, name)
+        if self.ai_check.isChecked():
+            self.hint("Kód vytvořen okamžitě (%d řádků). AI teď diagram pro jistotu kontroluje…"
+                      % code.count("\n"))
+            self.ai_requested.emit(codegen.describe(data), code, "check")
+        else:
+            self.hint("Kód vytvořen okamžitě bez AI (%d řádků)." % code.count("\n"))
 
     def set_scheme(self, t):
         self.colors = _palette(t)

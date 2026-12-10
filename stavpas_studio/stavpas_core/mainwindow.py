@@ -97,6 +97,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.flow.code_ready.connect(self.open_generated)
         self.flow.ai_requested.connect(self.diagram_to_ai)
         self.ai.program_ready.connect(self.open_generated)
+        self.ai.checked.connect(self._diagram_checked)
 
         self.apply_theme(self.t["name"])
         self._restore_window()
@@ -416,11 +417,23 @@ class MainWindow(QtWidgets.QMainWindow):
         ed.setFocus()
         log.info("Vytvořen program %s (%d řádků)", ed.display_name(), code.count("\n"))
 
-    def diagram_to_ai(self, description, draft):
+    def diagram_to_ai(self, description, draft, mode):
         self.docks["ai"].show()
         self.docks["ai"].raise_()
         task = self.ai.task.toPlainText().strip()  # případné slovní zadání pomůže AI s kontextem
-        self.ai.generate_program(task=task, diagram=description, draft=draft, title="diagram.py")
+        title = "diagram_ai.py" if mode == "check" else "diagram.py"
+        if mode == "check" and self.ai.engine.check():
+            self.flow.hint("Kód vytvořen. Kontrola pomocí AI neproběhla: model není na flashce.", error=True)
+            return
+        if not self.ai.generate_program(task=task, diagram=description, draft=draft, title=title,
+                                        mode=mode or "todo"):
+            self.flow.hint("Kód vytvořen. AI je teď zaneprázdněná, kontrolu spusťte znovu klávesou F6.")
+
+    def _diagram_checked(self, same, title):
+        if same:
+            self.flow.hint("✔ AI potvrdila, že kód odpovídá diagramu.")
+        else:
+            self.flow.hint("AI navrhla úpravu kódu – je otevřená v editoru jako %s." % title, error=True)
 
     def ask_task(self):
         self.docks["ai"].show()

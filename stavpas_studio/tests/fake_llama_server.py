@@ -39,6 +39,11 @@ class Handler(BaseHTTPRequestHandler):
             tokens = ["```python\n", "a = int(input('a: '))\n", "print(a * 2)\n", "```"]
         elif "ROZBITÝ" in last:
             tokens = ["```python\n", "a = int(input('a: ')\n", "print(a * 2)\n", "```"]
+        elif "Pečlivě zkontroluj" in last:
+            code = last.split("```python\n", 1)[1].split("```", 1)[0]
+            if "CHYBA" in last:
+                code = code.replace("print(a)", "print(a, '(větší)')")
+            tokens = ["```python\n", "# zkontrolováno\n", code, "```"]
         elif "vývojového diagramu" in last:
             assert "Rozhodnutí" in last or "Příkaz" in last
             tokens = ["```python\n", "r = float(input('r: '))\n", "print(3.14 * r * r)\n", "```"]

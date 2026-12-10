@@ -363,6 +363,25 @@ def markdown_to_html(text, t):
     return "".join(out)
 
 
+def same_program(a, b):
+    """Stejný program až na komentáře, docstringy a formátování?"""
+    import ast
+
+    def norm(code):
+        tree = ast.parse(code)
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                    and isinstance(getattr(body[0], "value", None), ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                body.pop(0)
+        return ast.dump(tree, annotate_fields=False)
+    try:
+        return norm(a) == norm(b)
+    except SyntaxError:
+        return False
+
+
 def last_code_block(text):
     blocks = re.findall(r"```[\w+-]*[ \t]*\n(.*?)```", text, re.S)
     if not blocks:  # odpověď ještě nemusí být uzavřená
@@ -378,6 +397,7 @@ class AIPane(QtWidgets.QWidget):
     MAX_FIX_ATTEMPTS = 2
 
     program_ready = Signal(str, str)   # kód, název souboru
+    checked = Signal(bool, str)        # kontrola diagramu: beze změn?, název souboru s úpravou
 
     def __init__(self, engine, editor_stack, interpreter, scheme, parent=None):
         super().__init__(parent)
@@ -565,7 +585,7 @@ class AIPane(QtWidgets.QWidget):
             return
         self.generate_program(task=task, diagram=diagram, title="zadani.py")
 
-    def generate_program(self, task="", diagram="", draft="", title="program.py"):
+    def generate_program(self, task="", diagram="", draft="", title="program.py", mode="todo"):
         if not self._ready_to_ask():
             return False
         parts = []
@@ -574,13 +594,19 @@ class AIPane(QtWidgets.QWidget):
                          "kroků, podmínky i cykly. Čísla v hranatých závorkách jsou čísla bloků.\n\n" + diagram)
         if task:
             parts.append(("Zadání úlohy:\n" if diagram else "Napiš program v Pythonu podle zadání:\n") + task)
-        if draft:
+        if draft and mode == "check":
+            parts.append("Automatický převod diagramu vytvořil tento program. Pečlivě zkontroluj, že přesně "
+                         "odpovídá diagramu (pořadí kroků, podmínky, větve ANO/NE, cykly, vstupy, výstupy) "
+                         "a že je správný. Je-li správný, vrať ho beze změny. Najdeš-li chybu, oprav ji. "
+                         "Vrať celý program:\n```python\n%s```" % draft)
+        elif draft:
             parts.append("Automatický převod diagramu už připravil tento návrh. Řádky s TODO obsahují slovní "
                          "popis z bloků – převeď je na správný kód a zbytek ponech:\n```python\n%s```" % draft)
         messages = [{"role": "system", "content": PROGRAM_PROMPT},
                     {"role": "user", "content": "\n\n".join(parts)}]
         self._mode = "program"
-        self._prog = {"messages": messages, "attempt": 0, "title": title, "t0": time.time()}
+        self._prog = {"messages": messages, "attempt": 0, "title": title, "t0": time.time(),
+                      "draft": draft if mode == "check" else "", "mode": mode}
         self._answer = ""
         self.preview.clear()
         self.tabs.setCurrentIndex(0)
@@ -621,6 +647,18 @@ class AIPane(QtWidgets.QWidget):
         else:
             speed = " · %.1f tok/s" % self.engine.last_speed if self.engine.last_speed else ""
             fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
+            if prog["mode"] == "check" and prog["draft"]:
+                self._mode = "chat"
+                if same_program(code, prog["draft"]):
+                    self.prog_info.setText("AI diagram zkontrolovala: kód odpovídá diagramu, beze změn "
+                                           "(%.0f s%s)." % (time.time() - prog["t0"], speed))
+                    self.checked.emit(True, "")
+                    return
+                self.prog_info.setText("AI navrhla úpravu – otevřena vedle jako %s. Porovnejte s verzí "
+                                       "z diagramu (%.0f s%s)." % (prog["title"], time.time() - prog["t0"], speed))
+                self.checked.emit(False, prog["title"])
+                self.program_ready.emit(code.rstrip() + "\n", prog["title"])
+                return
             self.prog_info.setText("Hotovo za %.0f s%s · syntaxe v pořádku%s. Program je v editoru – spusťte ho F5."
                                    % (time.time() - prog["t0"], speed, fixed))
         self._mode = "chat"
