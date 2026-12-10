@@ -33,7 +33,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         last = body["messages"][-1]["content"]
         tokens = list(ANSWER)
-        if "POMALU" in last:
+        finish = "stop"
+        if "VŽDY_USEKNUTO" in body["messages"][1]["content"] or (
+                "USEKNUTO" in body["messages"][1]["content"] and "useknula" not in last):
+            # odpověď narazí na limit délky uprostřed kódu (model se zacyklil)
+            tokens = ["```python\n", "a = int(input())\n", "print(a"] + [" + a"] * 20
+            finish = "length"
+        elif "useknula" in last:
+            tokens = ["```python\n", "a = int(input())\n", "print(a * 2)\n", "```\n",
+                      "```json\n", '[{"vstup": ["3"], "vystup": "6"}]', "\n```"]
+        elif "POMALU" in last:
             tokens = ["slovo "] * 400
         elif "neprošly" in last:
             assert "očekáváno" in last
@@ -64,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(("data: %s\n\n" % json.dumps(chunk)).encode())
             self.wfile.flush()
             time.sleep(0.01)
+        end = {"choices": [{"delta": {}, "finish_reason": finish}]}
+        self.wfile.write(("data: %s\n\n" % json.dumps(end)).encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
 

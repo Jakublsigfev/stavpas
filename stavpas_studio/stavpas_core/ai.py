@@ -45,7 +45,7 @@ PROGRAM_PROMPT = (
     "- mysli na okrajové případy (dělení nulou, záporná čísla, nula, prázdný vstup);\n"
     "- odpověz POUZE blokem ```python s celým programem a za ním blokem ```json se 3 testy, bez dalšího textu.\n"
     "Testy mají tvar [{\"vstup\": [\"5\", \"3\"], \"vystup\": \"8\"}]: vstup jsou řádky zadané klávesnicí "
-    "(přesně tolik, kolik program načte), vystup je podstatná část výpisu (stačí čísla nebo klíčová slova). "
+    "(přesně tolik, kolik program načte), vystup je krátká podstatná část výpisu (jen klíčové číslo nebo slovo, nikdy dlouhý výpis). "
     "Výsledky v testech si pečlivě spočítej.")
 
 SYSTEM_PROMPT = (
@@ -165,7 +165,8 @@ class AIEngine(QtCore.QObject):
         self._start_lock = threading.Lock()
         self._busy = False
         self._no_draft = False
-        self._ready = False     # server odpověděl na /health (model je načtený)  # llama-server spekulativní dekódování nezvládl -> bez něj
+        self._ready = False     # server odpověděl na /health (model je načtený)
+        self.last_finish = None  # llama-server spekulativní dekódování nezvládl -> bez něj
         self.last_speed = None  # tokeny za sekundu poslední odpovědi
         self.last_seconds = None
         self.state = "off"
@@ -216,7 +217,7 @@ class AIEngine(QtCore.QObject):
         if self.server_path.endswith(".py"):  # testovací náhrada serveru
             cmd = [sys.executable, self.server_path]
         cmd += ["-m", self.model_path, "--host", "127.0.0.1", "--port", str(self.port),
-                "-c", str(self.settings.get("ai_context", 4096)), "-t", str(threads),
+                "-c", str(self.settings.get("ai_context", 8192)), "-np", "1", "-t", str(threads),
                 "-tb", str(max(threads, logical))]
         gpu = sys.platform == "darwin"  # Mac: grafika Apple (Metal) sdílí rychlou paměť, výrazně zrychlí
         if gpu:
@@ -330,6 +331,7 @@ class AIEngine(QtCore.QObject):
             return False
         self._busy = True
         self._cancel.clear()
+        self.last_finish = None  # "stop" = model skončil sám, "length" = narazil na limit délky
         params = {"temperature": float(self.settings.get("ai_temperature", 0.3)) if temperature is None
                   else temperature,
                   "max_tokens": int(self.settings.get("ai_max_tokens", 1024)) if max_tokens is None
@@ -364,9 +366,12 @@ class AIEngine(QtCore.QObject):
                     if data == "[DONE]":
                         break
                     try:
-                        delta = json.loads(data)["choices"][0].get("delta", {}).get("content")
+                        choice = json.loads(data)["choices"][0]
+                        delta = choice.get("delta", {}).get("content")
                     except (ValueError, KeyError, IndexError):
                         continue
+                    if choice.get("finish_reason"):
+                        self.last_finish = choice["finish_reason"]
                     if delta:
                         if first is None:
                             first = time.time()
@@ -696,6 +701,19 @@ class AIPane(QtWidgets.QWidget):
             return
         code = last_code_block(strip_tests(self._answer)) or strip_tests(self._answer).strip()
         prog["code"] = code
+        cut = self.engine.last_finish == "length"
+        if cut and not re.search(r"```python[ \t]*\n.*?```", self._answer, re.S):
+            # odpověď narazila na limit délky uprostřed kódu (často se model zacyklí)
+            if prog["attempt"] < self.MAX_FIX_ATTEMPTS:
+                self._retry("Odpověď AI se useknula, píšu program znovu stručněji",
+                            "Tvoje odpověď se useknula na limitu délky, program není celý. Napiš znovu CELÝ "
+                            "program stručněji (bez dlouhých komentářů a docstringů, nic neopakuj dokola) "
+                            "v bloku ```python a 3 krátké testy v bloku ```json.")
+                return
+            self._finish(code, "Pozor: odpověď AI se opakovaně useknula na limitu délky – kód není celý. "
+                               "Zkuste zadání zkrátit nebo rozdělit na menší části.")
+            return
+        prog["tests_cut"] = cut
         prog["tests"] = parse_tests(self._answer) or prog.get("tests", [])
         try:
             compile(code, prog["title"], "exec")
@@ -717,8 +735,9 @@ class AIPane(QtWidgets.QWidget):
                              name="StavpasTesty", daemon=True).start()
             return
         fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
-        self._finish(code, "Hotovo za %.0f s%s · syntaxe v pořádku%s (AI nedodala testy)."
-                     % (time.time() - prog["t0"], self._speed(), fixed))
+        why = "testy se nevešly do limitu délky" if prog.get("tests_cut") else "AI nedodala testy"
+        self._finish(code, "Hotovo za %.0f s%s · syntaxe v pořádku%s (%s)."
+                     % (time.time() - prog["t0"], self._speed(), fixed, why))
 
     def _on_tests_done(self, results):
         prog = self._prog
@@ -849,6 +868,8 @@ class AIPane(QtWidgets.QWidget):
                 self.display[-1] = ("error", error)
             elif not self._answer:
                 self.display[-1] = ("error", "(odpověď přerušena)")
+            elif self.engine.last_finish == "length":
+                self.display[-1] = ("assistant", self._answer + "\n\n*(Odpověď se useknula na limitu délky.)*")
         self.send_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.render()

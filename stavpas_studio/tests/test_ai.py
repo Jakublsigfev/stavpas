@@ -206,3 +206,21 @@ def test_command_uses_apple_gpu_on_mac(win, tmp_path, monkeypatch):
         assert "-ngl" not in eng.command()
     finally:
         eng.model_path, eng.port = old, old_port
+
+
+def test_cut_off_code_is_rewritten(win):
+    win.ai.task.setPlainText("USEKNUTO: dvojnásobek čísla")
+    win.ai.write_from_task()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    assert "print(a * 2)" in win.editor.current().toPlainText()
+    assert "testy 1/1 prošly" in win.ai.prog_info.text()
+
+
+def test_cut_off_code_is_never_reported_as_done(win):
+    tabs_before = win.editor.tabs.count()
+    win.ai.task.setPlainText("VŽDY_USEKNUTO: dvojnásobek čísla")
+    win.ai.write_from_task()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    info = win.ai.prog_info.text()
+    assert "useknula" in info and "✔" not in info
+    assert win.editor.tabs.count() == tabs_before + 1      # useknutý kód se ukáže, ale s varováním
