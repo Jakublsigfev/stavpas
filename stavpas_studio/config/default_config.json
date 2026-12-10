@@ -9,5 +9,7 @@
   "ai_max_tokens": 2048,
   "ai_start_timeout": 180,
   "recent_files": [],
-  "ai_preload": true
+  "ai_preload": true,
+  "ai_tests": true,
+  "ai_draft": true
 }

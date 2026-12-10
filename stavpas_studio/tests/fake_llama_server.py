@@ -35,6 +35,15 @@ class Handler(BaseHTTPRequestHandler):
         tokens = list(ANSWER)
         if "POMALU" in last:
             tokens = ["slovo "] * 400
+        elif "neprošly" in last:
+            assert "očekáváno" in last
+            tokens = ["```python\n", "a = int(input())\n", "b = int(input())\n", "print(a * b)\n", "```\n",
+                      "```json\n", '[{"vstup": ["3", "4"], "vystup": "12"}, {"vstup": ["0", "5"], "vystup": "0"}]',
+                      "\n```"]
+        elif "SOUČIN" in last:  # první verze má chybu (sčítá místo násobení), testy jsou správně
+            tokens = ["```python\n", "a = int(input())\n", "b = int(input())\n", "print(a + b)\n", "```\n",
+                      "```json\n", '[{"vstup": ["3", "4"], "vystup": "12"}, {"vstup": ["0", "5"], "vystup": "0"}]',
+                      "\n```"]
         elif "syntaktickou chybu" in last:
             tokens = ["```python\n", "a = int(input('a: '))\n", "print(a * 2)\n", "```"]
         elif "ROZBITÝ" in last:
@@ -65,5 +74,5 @@ if __name__ == "__main__":
     ap.add_argument("--port", type=int)
     ap.add_argument("-c")
     ap.add_argument("-t")
-    a = ap.parse_args()
+    a, _ignored = ap.parse_known_args()  # -tb, -md, --draft-max … jako skutečný server
     ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()

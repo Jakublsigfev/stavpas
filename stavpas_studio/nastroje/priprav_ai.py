@@ -4,8 +4,8 @@
 Spouští se z priprav_flashku.bat na PC s internetem. Používá jen standardní
 knihovnu Pythonu. Vše se ukládá do složek ai\\llama a model vedle aplikace.
 
-    python priprav_ai.py              # 7B přesný (~4,7 GB) + 3B rychlý (~2 GB) – doporučeno pro 16 GB RAM
-    python priprav_ai.py --rychly     # jen 3B (~2 GB)
+    python priprav_ai.py              # 7B přesný (~4,7 GB) + 3B rychlý (~2 GB) + 0.5B pomocný (~0,5 GB)
+    python priprav_ai.py --rychly     # jen 3B + pomocný
     python priprav_ai.py --maly       # jen 1.5B (~1 GB) pro slabé PC s 8 GB RAM
     python priprav_ai.py --jen-server # jen llama-server, model zkopírujete ručně
 """
@@ -32,6 +32,10 @@ MODELS = {
     "rychly": ("qwen2.5-coder-3b-instruct-q4_k_m.gguf", [
         HF + "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
         HF + "bartowski/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf"]),
+    # pomocný model pro spekulativní dekódování – zrychlí 7B/3B, výsledek se nemění
+    "pomocny": ("qwen2.5-coder-0.5b-instruct-q8_0.gguf", [
+        HF + "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q8_0.gguf",
+        HF + "bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-0.5B-Instruct-Q8_0.gguf"]),
     "maly": ("qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", [
         HF + "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
         HF + "bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf"]),
@@ -131,9 +135,9 @@ def main(argv):
         if "--maly" in argv:
             sizes = ["maly"]
         elif "--rychly" in argv:
-            sizes = ["rychly"]
+            sizes = ["rychly", "pomocny"]
         else:
-            sizes = ["rychly", "presny"]
+            sizes = ["rychly", "presny", "pomocny"]
         for size in sizes:
             get_model(size)
     print("\nAI je připravená. Model se spustí při prvním dotazu v panelu AI asistent.")

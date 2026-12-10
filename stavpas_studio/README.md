@@ -61,8 +61,12 @@ Běží na Windows přímo z flashky, bez instalace.
 - Vložíte zadání, kliknete **▶ Napsat program** (`Ctrl+Enter`). Kód se během psaní zobrazuje
   a hotový program se otevře v editoru jako nový soubor. Spustíte ho klávesou `F5`.
 - Zaškrtnutím *Přidat i vývojový diagram* dostane AI zadání i diagram zároveň.
-- Program se po napsání automaticky zkontroluje. Při syntaktické chybě ji AI sama opraví
-  (až 2 pokusy).
+- **Ověření testy:** AI k programu napíše i testy (co zadat z klávesnice a co má vyjít).
+  Aplikace program sama spustí v odděleném procesu s limitem 5 s. Když spadne, nekončí nebo
+  vypíše něco jiného, dostane AI přesný popis chyby a program opraví. Až 3 opravy, včetně
+  syntaktických chyb. Výsledek je vidět v panelu („✔ testy 3/3 prošly“) a testy jsou jako
+  komentář na konci programu. Když se testy nepodaří splnit, panel to jasně napíše.
+- Generování je deterministické (teplota 0, pevný seed): stejné zadání dá stejný program.
 - AI má pevné pokyny pro školní úlohy: `input()` s převodem typu, `print()`, jen standardní
   knihovna, ošetření okrajových případů, komentáře česky, odpověď jen kódem (rychlejší).
 
@@ -79,6 +83,13 @@ Běží na Windows přímo z flashky, bez instalace.
 | 1.5B (`--maly`) | 1,0 GB | ~2 GB | 20–35 tokenů/s | slabé PC |
 
   Rychlosti jsou odhad, skutečná rychlost se po každé odpovědi zobrazí v panelu (tok/s).
+- **Zrychlení bez ztráty přesnosti – spekulativní dekódování:** malý model Qwen2.5-Coder 0.5B
+  napřed odhaduje další slova a velký model je jen hromadně potvrzuje. Výsledek je stejný,
+  jako by psal sám velký model, u kódu to bývá 1,5–2× rychlejší. Když by to stažená verze
+  llama.cpp neuměla, server se automaticky spustí bez toho (`ai_draft` v konfiguraci).
+- Zpracování zadání používá všechna vlákna procesoru (`-tb`), generování polovinu (fyzická jádra).
+- Intel integrovaná grafika se nepoužívá: s llama.cpp na ní bývá zrychlení malé nebo žádné,
+  protože sdílí paměť s procesorem.
 - Model se začne načítat na pozadí hned po spuštění aplikace (`ai_preload`), takže je při prvním
   dotazu připravený. Načtení 7B z flashky trvá podle rychlosti USB asi 1–3 minuty.
 - Server poslouchá jen na `127.0.0.1`. Ukončí se s aplikací a na Windows i při jejím pádu
@@ -86,7 +97,7 @@ Běží na Windows přímo z flashky, bez instalace.
 - Panel AI má i **Chat** s tlačítky *Vysvětli kód*, *Najdi chybu* (přiloží poslední chybu
   z konzole), *Okomentuj*, *Vylepši* a *Vložit kód do editoru*.
 - Nastavení v `config\default_config.json`: `ai_model_file`, `ai_preload`, `ai_context`,
-  `ai_threads`, `ai_temperature`, `ai_max_tokens`, `ai_start_timeout`.
+  `ai_threads`, `ai_temperature`, `ai_max_tokens`, `ai_start_timeout`, `ai_tests`, `ai_draft`.
 
 Implementace: `stavpas_core/codegen.py` (převod diagramu bez AI), `stavpas_core/flowchart.py`
 (editor diagramů), `stavpas_core/ai.py` (server, model, zadání → program). Testy:
@@ -146,8 +157,8 @@ Test `tests/test_portable.py` ověřuje, že po zapnutí přenosného režimu v�
 2. Stáhněte **WinPython** (stačí verze „dot“) z <https://winpython.github.io> a rozbalte ho do
    složky `stavpas_studio\python` na flashce. Rozbalení je jen kopírování souborů, nic se neinstaluje.
 3. Spusťte `nastroje\priprav_flashku.bat`. Stáhne PySide6 a matplotlib do složky
-   `stavpas_studio\lib`, program llama.cpp do `ai\llama` a AI modely 7B a 3B do `model`
-   (vše na flashku, celkem asi 7 GB – flashka aspoň 16 GB, ideálně USB 3).
+   `stavpas_studio\lib`, program llama.cpp do `ai\llama` a AI modely 7B, 3B a pomocný 0.5B
+   do `model` (vše na flashku, celkem asi 7,5 GB – flashka aspoň 16 GB, ideálně USB 3).
    Jen rychlý model: `nastroje\priprav_flashku.bat --rychly`, pro slabé PC `--maly`.
    Model lze také zkopírovat ručně: jakýkoli soubor `.gguf` vložený do složky `model`.
 4. Hotovo. Aplikace se spouští souborem `start.bat`.

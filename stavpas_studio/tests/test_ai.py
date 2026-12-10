@@ -162,3 +162,30 @@ def test_diagram_checked_by_ai_with_fix(win):
     assert win.editor.tabs.count() == tabs_before + 2
     assert win.editor.current().display_name().startswith("diagram_ai")
     assert "úpravu" in win.flow.status.text()
+
+
+def test_program_is_tested_and_fixed(win):
+    win.ai.task.setPlainText("SOUČIN dvou čísel")
+    win.ai.write_from_task()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    code = win.editor.current().toPlainText()
+    assert "print(a * b)" in code
+    assert "testy 2/2 prošly" in win.ai.prog_info.text() and "opraveno 1×" in win.ai.prog_info.text()
+    assert "# OK vstup: 3, 4  ->  očekáváno: 12" in code
+
+
+def test_command_uses_draft_model_and_batch_threads(win, tmp_path):
+    eng = win.ai_engine
+    old = eng.model_path
+    main = tmp_path / "qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+    draft = tmp_path / "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
+    main.write_bytes(b"x" * 10)
+    draft.write_bytes(b"x")
+    eng.model_path, eng.port = str(main), 1234
+    try:
+        cmd = eng.command()
+        assert "-tb" in cmd and cmd[cmd.index("-md") + 1] == str(draft)
+        eng._no_draft = True
+        assert "-md" not in eng.command()
+    finally:
+        eng.model_path, eng._no_draft = old, False

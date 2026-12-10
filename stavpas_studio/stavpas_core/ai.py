@@ -25,6 +25,7 @@ import urllib.request
 
 from .qt import QtCore, QtGui, QtWidgets, Qt, Signal
 from . import portable
+from .verify import parse_tests, strip_tests, run_tests, failure_report
 
 log = logging.getLogger("stavpas")
 
@@ -41,7 +42,10 @@ PROGRAM_PROMPT = (
     "- použij jen standardní knihovnu Pythonu;\n"
     "- piš jednoduše a čitelně, jak se to učí ve škole, s krátkými komentáři v češtině;\n"
     "- mysli na okrajové případy (dělení nulou, záporná čísla, nula, prázdný vstup);\n"
-    "- odpověz POUZE jedním blokem ```python s celým programem, bez dalšího textu.")
+    "- odpověz POUZE blokem ```python s celým programem a za ním blokem ```json se 3 testy, bez dalšího textu.\n"
+    "Testy mají tvar [{\"vstup\": [\"5\", \"3\"], \"vystup\": \"8\"}]: vstup jsou řádky zadané klávesnicí "
+    "(přesně tolik, kolik program načte), vystup je podstatná část výpisu (stačí čísla nebo klíčová slova). "
+    "Výsledky v testech si pečlivě spočítej.")
 
 SYSTEM_PROMPT = (
     "Jsi pomocník pro programování v Pythonu ve vývojovém prostředí Stavpas Studio. "
@@ -72,8 +76,10 @@ def model_label(path):
         kind = "přesný, pomalejší"
     elif "3b" in low:
         kind = "rychlý"
-    elif "1.5b" in low or "0.5b" in low:
+    elif "1.5b" in low:
         kind = "nejrychlejší, méně přesný"
+    elif "0.5b" in low:
+        kind = "pomocný – zrychluje 7B a 3B"
     else:
         kind = "%.1f GB" % (os.path.getsize(path) / 1e9)
     return "%s  (%s)" % (name, kind)
@@ -157,6 +163,7 @@ class AIEngine(QtCore.QObject):
         self._cancel = threading.Event()
         self._start_lock = threading.Lock()
         self._busy = False
+        self._no_draft = False  # llama-server spekulativní dekódování nezvládl -> bez něj
         self.last_speed = None  # tokeny za sekundu poslední odpovědi
         self.last_seconds = None
         self.state = "off"
@@ -186,13 +193,33 @@ class AIEngine(QtCore.QObject):
         return self._busy
 
     # ---- server ------------------------------------------------------
+    def draft_model(self):
+        """Malý pomocný model pro spekulativní dekódování (zrychlí velký model, výsledek je stejný)."""
+        if not self.settings.get("ai_draft", True) or not self.model_path or self._no_draft:
+            return None
+        main = os.path.basename(self.model_path).lower()
+        if "0.5b" in main:
+            return None
+        for path in list_models(os.path.dirname(self.model_path)):
+            name = os.path.basename(path).lower()
+            # stejná rodina modelů (sdílený slovník), např. Qwen2.5-Coder 0.5B pro 7B / 3B
+            if "0.5b" in name and name.split("-")[0] == main.split("-")[0]:
+                return path
+        return None
+
     def command(self):
-        threads = int(self.settings.get("ai_threads", 0)) or max(1, min(8, (os.cpu_count() or 2) // 2))
+        logical = os.cpu_count() or 2
+        threads = int(self.settings.get("ai_threads", 0)) or max(1, min(8, logical // 2))
         cmd = [self.server_path]
         if self.server_path.endswith(".py"):  # testovací náhrada serveru
             cmd = [sys.executable, self.server_path]
-        return cmd + ["-m", self.model_path, "--host", "127.0.0.1", "--port", str(self.port),
-                      "-c", str(self.settings.get("ai_context", 4096)), "-t", str(threads)]
+        cmd += ["-m", self.model_path, "--host", "127.0.0.1", "--port", str(self.port),
+                "-c", str(self.settings.get("ai_context", 4096)), "-t", str(threads),
+                "-tb", str(max(threads, logical))]
+        draft = self.draft_model()
+        if draft:
+            cmd += ["-md", draft, "--draft-max", "16"]
+        return cmd
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -252,6 +279,11 @@ class AIEngine(QtCore.QObject):
             if self.proc is None or self.proc.poll() is not None:
                 if self.proc is None:
                     raise InterruptedError
+                if self.draft_model():
+                    log.warning("AI server se s pomocným modelem nespustil, zkouším bez něj")
+                    self._no_draft = True
+                    self.proc = None
+                    return self._start_server_locked()
                 raise RuntimeError("AI server skončil při startu (kód %s). Podrobnosti v\n%s"
                                    % (self.proc.returncode, SERVER_LOG))
             try:
@@ -277,7 +309,7 @@ class AIEngine(QtCore.QObject):
         self._set("off", "Vypnuto · %s" % self.model_name())
 
     # ---- dotazy ------------------------------------------------------
-    def ask(self, messages, temperature=None, max_tokens=None):
+    def ask(self, messages, temperature=None, max_tokens=None, seed=None):
         if self._busy:
             return False
         self._busy = True
@@ -286,6 +318,8 @@ class AIEngine(QtCore.QObject):
                   else temperature,
                   "max_tokens": int(self.settings.get("ai_max_tokens", 1024)) if max_tokens is None
                   else max_tokens}
+        if seed is not None:
+            params["seed"] = seed
         threading.Thread(target=self._worker, args=(messages, params), name="StavpasAI", daemon=True).start()
         return True
 
@@ -394,9 +428,10 @@ class AIPane(QtWidgets.QWidget):
     """Panel AI asistent: chat a psaní programu ze zadání / z vývojového diagramu."""
 
     MAX_HISTORY_CHARS = 9000
-    MAX_FIX_ATTEMPTS = 2
+    MAX_FIX_ATTEMPTS = 3
 
     program_ready = Signal(str, str)   # kód, název souboru
+    tests_done = Signal(object)        # výsledky testů z pracovního vlákna
     checked = Signal(bool, str)        # kontrola diagramu: beze změn?, název souboru s úpravou
 
     def __init__(self, engine, editor_stack, interpreter, scheme, parent=None):
@@ -528,6 +563,7 @@ class AIPane(QtWidgets.QWidget):
         engine.status_changed.connect(self._on_status)
         engine.token.connect(self._on_token)
         engine.reply_finished.connect(self._on_finished)
+        self.tests_done.connect(self._on_tests_done)
         self.set_scheme(scheme)
         self.refresh_models()
         self.render()
@@ -614,8 +650,25 @@ class AIPane(QtWidgets.QWidget):
         self.prog_stop.setEnabled(True)
         self.prog_info.setText("Píšu program…" if self.engine.running() else
                                "Načítám model a píšu program… (první načtení z flashky chvíli trvá)")
-        self.engine.ask(messages, temperature=0.1, max_tokens=int(self.engine.settings.get("ai_max_tokens", 2048)))
+        self._ask_program(messages)
         return True
+
+    def _ask_program(self, messages):
+        self._answer = ""
+        self.preview.clear()
+        self.write_btn.setEnabled(False)
+        self.prog_stop.setEnabled(True)
+        # teplota 0 a pevný seed: stejné zadání dá stejný (nejpravděpodobnější) program
+        self.engine.ask(messages, temperature=0.0, seed=42,
+                        max_tokens=int(self.engine.settings.get("ai_max_tokens", 2048)))
+
+    def _retry(self, info, request):
+        prog = self._prog
+        prog["attempt"] += 1
+        prog["messages"] += [{"role": "assistant", "content": self._answer},
+                             {"role": "user", "content": request}]
+        self.prog_info.setText("%s (oprava %d/%d)…" % (info, prog["attempt"], self.MAX_FIX_ATTEMPTS))
+        self._ask_program(prog["messages"])
 
     def _program_finished(self, ok, error):
         prog = self._prog
@@ -625,44 +678,80 @@ class AIPane(QtWidgets.QWidget):
             self.prog_info.setText("Program se nepodařilo napsat: %s" % (error or "odpověď přerušena"))
             self._mode = "chat"
             return
-        code = last_code_block(self._answer) or self._answer.strip()
+        code = last_code_block(strip_tests(self._answer)) or strip_tests(self._answer).strip()
+        prog["code"] = code
+        prog["tests"] = parse_tests(self._answer) or prog.get("tests", [])
         try:
             compile(code, prog["title"], "exec")
         except SyntaxError as exc:
             if prog["attempt"] < self.MAX_FIX_ATTEMPTS:
-                prog["attempt"] += 1
-                prog["messages"] += [
-                    {"role": "assistant", "content": self._answer},
-                    {"role": "user", "content": "Kód obsahuje syntaktickou chybu: %s (řádek %s). Oprav ji a vrať "
-                                                "celý opravený program v jednom bloku ```python." % (exc.msg, exc.lineno)}]
-                self.prog_info.setText("Opravuji syntaktickou chybu (pokus %d)…" % prog["attempt"])
-                self._answer = ""
-                self.preview.clear()
-                self.write_btn.setEnabled(False)
-                self.prog_stop.setEnabled(True)
-                self.engine.ask(prog["messages"], temperature=0.1,
-                                max_tokens=int(self.engine.settings.get("ai_max_tokens", 2048)))
+                self._retry("Opravuji syntaktickou chybu",
+                            "Kód obsahuje syntaktickou chybu: %s (řádek %s). Oprav ji a vrať celý opravený "
+                            "program v bloku ```python a testy v bloku ```json." % (exc.msg, exc.lineno))
                 return
-            self.prog_info.setText("Pozor: kód stále obsahuje syntaktickou chybu (%s), zkontrolujte ho." % exc.msg)
+            self._finish(code, "Pozor: kód stále obsahuje syntaktickou chybu (%s), zkontrolujte ho." % exc.msg)
+            return
+        if prog["mode"] == "check" and prog["draft"]:
+            self._finish_check(code)
+            return
+        if prog["tests"] and self.engine.settings.get("ai_tests", True):
+            self.prog_info.setText("Spouštím %d testů…" % len(prog["tests"]))
+            self.write_btn.setEnabled(False)
+            threading.Thread(target=lambda: self.tests_done.emit(run_tests(code, prog["tests"])),
+                             name="StavpasTesty", daemon=True).start()
+            return
+        fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
+        self._finish(code, "Hotovo za %.0f s%s · syntaxe v pořádku%s (AI nedodala testy)."
+                     % (time.time() - prog["t0"], self._speed(), fixed))
+
+    def _on_tests_done(self, results):
+        prog = self._prog
+        self.write_btn.setEnabled(True)
+        passed = sum(r["stav"] == "ok" for r in results)
+        prog["results"] = results
+        if passed < len(results) and prog["attempt"] < self.MAX_FIX_ATTEMPTS:
+            self._retry("Testy %d/%d prošly, opravuji" % (passed, len(results)),
+                        "Program jsem spustil s tvými testy a tyto neprošly:\n%s\n\nNajdi příčinu. Je-li chyba "
+                        "v programu, oprav ho. Je-li chybný test (špatně spočítaný výsledek nebo počet vstupů), oprav "
+                        "test. Vrať celý program v bloku ```python a testy v bloku ```json."
+                        % failure_report(results))
+            return
+        fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
+        if passed == len(results):
+            msg = "✔ Hotovo za %.0f s%s · testy %d/%d prošly%s. Program je v editoru – spusťte ho F5." % (
+                time.time() - prog["t0"], self._speed(), passed, len(results), fixed)
         else:
-            speed = " · %.1f tok/s" % self.engine.last_speed if self.engine.last_speed else ""
-            fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
-            if prog["mode"] == "check" and prog["draft"]:
-                self._mode = "chat"
-                if same_program(code, prog["draft"]):
-                    self.prog_info.setText("AI diagram zkontrolovala: kód odpovídá diagramu, beze změn "
-                                           "(%.0f s%s)." % (time.time() - prog["t0"], speed))
-                    self.checked.emit(True, "")
-                    return
-                self.prog_info.setText("AI navrhla úpravu – otevřena vedle jako %s. Porovnejte s verzí "
-                                       "z diagramu (%.0f s%s)." % (prog["title"], time.time() - prog["t0"], speed))
-                self.checked.emit(False, prog["title"])
-                self.program_ready.emit(code.rstrip() + "\n", prog["title"])
-                return
-            self.prog_info.setText("Hotovo za %.0f s%s · syntaxe v pořádku%s. Program je v editoru – spusťte ho F5."
-                                   % (time.time() - prog["t0"], speed, fixed))
+            msg = ("Pozor: testy %d/%d prošly%s – zkontrolujte program:\n%s"
+                   % (passed, len(results), fixed, failure_report(results)))
+        self._finish(prog["code"], msg, results)
+
+    def _finish(self, code, message, results=None):
+        prog = self._prog
         self._mode = "chat"
+        self.prog_info.setText(message)
+        if results:
+            lines = ["", "# --- Ověřeno testy (Stavpas Studio) ---"]
+            for r in results:
+                mark = "OK " if r["stav"] == "ok" else "!! "
+                lines.append("# %svstup: %s  ->  očekáváno: %s" % (mark, ", ".join(r["vstup"]) or "-", r["ocekavano"]))
+            code = code.rstrip() + "\n" + "\n".join(lines)
         self.program_ready.emit(code.rstrip() + "\n", prog["title"])
+
+    def _finish_check(self, code):
+        prog = self._prog
+        self._mode = "chat"
+        took = "%.0f s%s" % (time.time() - prog["t0"], self._speed())
+        if same_program(code, prog["draft"]):
+            self.prog_info.setText("AI diagram zkontrolovala: kód odpovídá diagramu, beze změn (%s)." % took)
+            self.checked.emit(True, "")
+            return
+        self.prog_info.setText("AI navrhla úpravu – otevřena vedle jako %s. Porovnejte s verzí z diagramu (%s)."
+                               % (prog["title"], took))
+        self.checked.emit(False, prog["title"])
+        self.program_ready.emit(code.rstrip() + "\n", prog["title"])
+
+    def _speed(self):
+        return " · %.1f tok/s" % self.engine.last_speed if self.engine.last_speed else ""
 
     # ---- chat ------------------------------------------------------------
     def _editor_context(self):
