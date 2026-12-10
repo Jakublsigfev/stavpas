@@ -32,6 +32,17 @@ AI_DIR = os.path.join(portable.APP_DIR, "ai")
 SERVER_DIR = os.path.join(AI_DIR, "llama")
 SERVER_LOG = os.path.join(portable.DIRS["logs"], "llama-server.log")
 
+PROGRAM_PROMPT = (
+    "Jsi zkušený programátor v Pythonu 3 a píšeš řešení školních úloh. "
+    "Napiš kompletní, správný a spustitelný program.\n"
+    "Pravidla:\n"
+    "- vstupy načítej funkcí input() s krátkou českou výzvou a převeď je na správný typ (int, float);\n"
+    "- výsledky vypisuj funkcí print();\n"
+    "- použij jen standardní knihovnu Pythonu;\n"
+    "- piš jednoduše a čitelně, jak se to učí ve škole, s krátkými komentáři v češtině;\n"
+    "- mysli na okrajové případy (dělení nulou, záporná čísla, nula, prázdný vstup);\n"
+    "- odpověz POUZE jedním blokem ```python s celým programem, bez dalšího textu.")
+
 SYSTEM_PROMPT = (
     "Jsi pomocník pro programování v Pythonu ve vývojovém prostředí Stavpas Studio. "
     "Odpovídej česky, stručně a věcně. Kód piš do bloků ```python. "
@@ -50,13 +61,36 @@ def find_server():
     return None
 
 
+def list_models(model_dir):
+    return sorted(glob.glob(os.path.join(model_dir, "*.gguf")), key=os.path.getsize)
+
+
+def model_label(path):
+    name = os.path.basename(path)
+    low = name.lower()
+    if "7b" in low:
+        kind = "přesný, pomalejší"
+    elif "3b" in low:
+        kind = "rychlý"
+    elif "1.5b" in low or "0.5b" in low:
+        kind = "nejrychlejší, méně přesný"
+    else:
+        kind = "%.1f GB" % (os.path.getsize(path) / 1e9)
+    return "%s  (%s)" % (name, kind)
+
+
 def find_model(model_dir, preferred=None):
+    """Zvolený model, jinak nejpřesnější dostupný (7B > 3B > 1.5B > ostatní)."""
     if preferred:
         path = preferred if os.path.isabs(preferred) else os.path.join(model_dir, preferred)
         if os.path.isfile(path):
             return path
-    models = sorted(glob.glob(os.path.join(model_dir, "*.gguf")), key=os.path.getsize)
-    return models[0] if models else None
+    models = list_models(model_dir)
+    for key in ("7b", "3b", "1.5b", "0.5b"):
+        for m in models:
+            if key in os.path.basename(m).lower():
+                return m
+    return models[-1] if models else None
 
 
 def _free_port():
@@ -121,7 +155,10 @@ class AIEngine(QtCore.QObject):
         self.port = None
         self._job = None
         self._cancel = threading.Event()
+        self._start_lock = threading.Lock()
         self._busy = False
+        self.last_speed = None  # tokeny za sekundu poslední odpovědi
+        self.last_seconds = None
         self.state = "off"
         self.server_path = find_server()
         self.model_path = find_model(settings.model_dir(), settings.get("ai_model_file"))
@@ -157,9 +194,41 @@ class AIEngine(QtCore.QObject):
         return cmd + ["-m", self.model_path, "--host", "127.0.0.1", "--port", str(self.port),
                       "-c", str(self.settings.get("ai_context", 4096)), "-t", str(threads)]
 
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def set_model(self, path):
+        if path == self.model_path:
+            return
+        if self.busy:
+            self.cancel()
+        self.stop_server()
+        self.model_path = path
+        self.settings.set("ai_model_file", os.path.basename(path) if path else "")
+        self._set("off", "Vypnuto · %s" % self.model_name())
+
+    def preload(self):
+        """Načte model na pozadí hned po startu, aby byla první odpověď rychlá."""
+        if self.check() or self.running():
+            return
+
+        def work():
+            try:
+                self._start_server()
+            except InterruptedError:
+                pass
+            except Exception as exc:
+                self._set("error", (str(exc).splitlines() or ["Chyba"])[0])
+                log.error("AI: %s", exc)
+        threading.Thread(target=work, name="StavpasAIPreload", daemon=True).start()
+
     def _start_server(self):
         """Volá se z pracovního vlákna. Vrací True, když server odpovídá."""
-        if self.proc and self.proc.poll() is None:
+        with self._start_lock:
+            return self._start_server_locked()
+
+    def _start_server_locked(self):
+        if self.running():
             return True
         problem = self.check()
         if problem:
@@ -178,9 +247,11 @@ class AIEngine(QtCore.QObject):
         self._job = _kill_with_parent(self.proc.pid)
         deadline = time.time() + float(self.settings.get("ai_start_timeout", 180))
         while time.time() < deadline:
-            if self._cancel.is_set():
+            if self._cancel.is_set() and self._busy:
                 raise InterruptedError
-            if self.proc.poll() is not None:
+            if self.proc is None or self.proc.poll() is not None:
+                if self.proc is None:
+                    raise InterruptedError
                 raise RuntimeError("AI server skončil při startu (kód %s). Podrobnosti v\n%s"
                                    % (self.proc.returncode, SERVER_LOG))
             try:
@@ -206,25 +277,30 @@ class AIEngine(QtCore.QObject):
         self._set("off", "Vypnuto · %s" % self.model_name())
 
     # ---- dotazy ------------------------------------------------------
-    def ask(self, messages):
+    def ask(self, messages, temperature=None, max_tokens=None):
         if self._busy:
             return False
         self._busy = True
         self._cancel.clear()
-        threading.Thread(target=self._worker, args=(messages,), name="StavpasAI", daemon=True).start()
+        params = {"temperature": float(self.settings.get("ai_temperature", 0.3)) if temperature is None
+                  else temperature,
+                  "max_tokens": int(self.settings.get("ai_max_tokens", 1024)) if max_tokens is None
+                  else max_tokens}
+        threading.Thread(target=self._worker, args=(messages, params), name="StavpasAI", daemon=True).start()
         return True
 
     def cancel(self):
         self._cancel.set()
 
-    def _worker(self, messages):
+    def _worker(self, messages, params):
         ok, error = True, ""
+        first = None
+        count = 0
+        t0 = time.time()
         try:
             self._start_server()
             self._set("busy", "Odpovídám · %s" % self.model_name())
-            body = json.dumps({"messages": messages, "stream": True,
-                               "temperature": float(self.settings.get("ai_temperature", 0.3)),
-                               "max_tokens": int(self.settings.get("ai_max_tokens", 1024))}).encode("utf-8")
+            body = json.dumps(dict(params, messages=messages, stream=True, cache_prompt=True)).encode("utf-8")
             req = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % self.port, data=body,
                                          headers={"Content-Type": "application/json"})
             with _OPENER.open(req, timeout=600) as resp:
@@ -242,6 +318,9 @@ class AIEngine(QtCore.QObject):
                     except (ValueError, KeyError, IndexError):
                         continue
                     if delta:
+                        if first is None:
+                            first = time.time()
+                        count += 1
                         self.token.emit(delta)
         except InterruptedError:
             pass
@@ -250,8 +329,12 @@ class AIEngine(QtCore.QObject):
             log.error("AI: %s", exc)
         finally:
             self._busy = False
+            self.last_seconds = time.time() - t0
+            if first is not None and count > 1 and time.time() - first > 0.05:
+                self.last_speed = count / (time.time() - first)
+            speed = " · %.1f tok/s" % self.last_speed if self.last_speed else ""
             if self.proc is not None and self.proc.poll() is None:
-                self._set("ready", "Připraven · %s" % self.model_name())
+                self._set("ready", "Připraven · %s%s" % (self.model_name(), speed))
             elif not ok:
                 self._set("error", (error.splitlines() or ["Chyba"])[0])
             else:
@@ -289,9 +372,12 @@ def last_code_block(text):
 
 
 class AIPane(QtWidgets.QWidget):
-    """Panel AI asistent: konverzace s lokálním modelem."""
+    """Panel AI asistent: chat a psaní programu ze zadání / z vývojového diagramu."""
 
     MAX_HISTORY_CHARS = 9000
+    MAX_FIX_ATTEMPTS = 2
+
+    program_ready = Signal(str, str)   # kód, název souboru
 
     def __init__(self, engine, editor_stack, interpreter, scheme, parent=None):
         super().__init__(parent)
@@ -299,29 +385,78 @@ class AIPane(QtWidgets.QWidget):
         self.editor = editor_stack
         self.interp = interpreter
         self.scheme = scheme
-        self.messages = []          # (role, text) – co se posílá modelu
-        self.display = []           # (role, text) – co se zobrazuje
+        self.diagram_getter = None    # nastaví hlavní okno: vrací popis diagramu pro AI
+        self.messages = []            # chat: (role, text) – posílá se modelu
+        self.display = []             # chat: (role, text) – zobrazuje se
         self._answer = ""
+        self._mode = "chat"           # "chat" | "program"
+        self._prog = None             # rozpracovaný program: zprávy, pokusy, název
 
+        # --- model -----------------------------------------------------------
         self.status = QtWidgets.QLabel()
         self.status.setObjectName("paneHint")
+        self.model_combo = QtWidgets.QComboBox()
+        self.model_combo.setToolTip("Větší model = přesnější, menší = rychlejší")
+        self.model_combo.activated.connect(self._model_chosen)
+        top = QtWidgets.QHBoxLayout()
+        top.setContentsMargins(4, 2, 4, 2)
+        top.addWidget(QtWidgets.QLabel("Model:"))
+        top.addWidget(self.model_combo, 1)
+
+        # --- záložka Zadání -> program ------------------------------------------
+        self.task = QtWidgets.QPlainTextEdit()
+        self.task.setPlaceholderText(
+            "Sem vložte slovní zadání úlohy, např.:\n"
+            "Program načte tři čísla a vypíše největší z nich. Pokud jsou si některá rovna, vypíše i to.")
+        self.task.installEventFilter(self)
+        self.use_diagram = QtWidgets.QCheckBox("Přidat i vývojový diagram")
+        self.use_diagram.setToolTip("Spolu se zadáním pošle AI i diagram z panelu Vývojový diagram")
+        self.write_btn = QtWidgets.QPushButton("▶  Napsat program")
+        self.write_btn.setToolTip("Ctrl+Enter")
+        self.write_btn.setStyleSheet("QPushButton { background: #2E7D46; color: white; font-weight: bold; }"
+                                     "QPushButton:hover { background: #379653; }")
+        self.write_btn.clicked.connect(self.write_from_task)
+        self.prog_stop = QtWidgets.QPushButton("Zastavit")
+        self.prog_stop.setEnabled(False)
+        self.prog_stop.clicked.connect(self.engine.cancel)
+        self.preview = QtWidgets.QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setPlaceholderText("Tady se průběžně objevuje kód, který AI píše. Hotový program se "
+                                        "otevře v editoru jako nový soubor.")
+        from .editor import monospace_font
+        self.preview.setFont(monospace_font(9))
+        self.prog_info = QtWidgets.QLabel()
+        self.prog_info.setObjectName("paneHint")
+        prow = QtWidgets.QHBoxLayout()
+        prow.setContentsMargins(4, 2, 4, 2)
+        prow.addWidget(self.use_diagram)
+        prow.addStretch(1)
+        prow.addWidget(self.prog_stop)
+        prow.addWidget(self.write_btn)
+        prog_page = QtWidgets.QWidget()
+        pl = QtWidgets.QVBoxLayout(prog_page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(2)
+        pl.addWidget(self.task, 2)
+        pl.addLayout(prow)
+        pl.addWidget(self.preview, 3)
+        pl.addWidget(self.prog_info)
+
+        # --- záložka Chat --------------------------------------------------------
         self.view = QtWidgets.QTextBrowser()
         self.view.setOpenLinks(False)
-
         self.input = QtWidgets.QPlainTextEdit()
         self.input.setPlaceholderText("Zeptejte se na cokoli k Pythonu… (Ctrl+Enter odešle)")
-        self.input.setFixedHeight(64)
+        self.input.setFixedHeight(60)
         self.input.installEventFilter(self)
         self.attach = QtWidgets.QCheckBox("Přiložit kód z editoru")
         self.attach.setToolTip("Pošle modelu vybraný text, nebo celý aktuální soubor")
         self.attach.setChecked(True)
-
         self.send_btn = QtWidgets.QPushButton("Odeslat")
         self.send_btn.clicked.connect(self.send)
         self.stop_btn = QtWidgets.QPushButton("Zastavit")
         self.stop_btn.clicked.connect(self.engine.cancel)
         self.stop_btn.setEnabled(False)
-
         quick = QtWidgets.QHBoxLayout()
         quick.setContentsMargins(4, 2, 4, 2)
         for text, prompt in (("Vysvětli kód", "Vysvětli, co dělá tento kód."),
@@ -332,13 +467,11 @@ class AIPane(QtWidgets.QWidget):
             b.clicked.connect(lambda _c=False, p=prompt: self.quick(p))
             quick.addWidget(b)
         quick.addStretch(1)
-
         insert_btn = QtWidgets.QPushButton("Vložit kód do editoru")
         insert_btn.setToolTip("Vloží poslední blok kódu z odpovědi na místo kurzoru v editoru")
         insert_btn.clicked.connect(self.insert_code)
         clear_btn = QtWidgets.QPushButton("Nová konverzace")
         clear_btn.clicked.connect(self.clear)
-
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(4, 2, 4, 4)
         row.addWidget(self.attach)
@@ -347,15 +480,26 @@ class AIPane(QtWidgets.QWidget):
         row.addWidget(clear_btn)
         row.addWidget(self.stop_btn)
         row.addWidget(self.send_btn)
+        chat_page = QtWidgets.QWidget()
+        cl = QtWidgets.QVBoxLayout(chat_page)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.view, 1)
+        cl.addLayout(quick)
+        cl.addWidget(self.input)
+        cl.addLayout(row)
+
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(prog_page, "Zadání → program")
+        self.tabs.addTab(chat_page, "Chat")
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.status)
-        layout.addWidget(self.view, 1)
-        layout.addLayout(quick)
-        layout.addWidget(self.input)
-        layout.addLayout(row)
+        layout.addLayout(top)
+        layout.addWidget(self.tabs, 1)
 
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(80)
@@ -365,21 +509,124 @@ class AIPane(QtWidgets.QWidget):
         engine.token.connect(self._on_token)
         engine.reply_finished.connect(self._on_finished)
         self.set_scheme(scheme)
-        problem = engine.check()
-        self._on_status("missing" if problem else "off",
-                        "Model nenalezen – viz README" if problem else "Vypnuto · %s (spustí se při prvním dotazu)"
-                        % engine.model_name())
+        self.refresh_models()
         self.render()
 
-    # ---- vstup ---------------------------------------------------------
+    # ---- model -----------------------------------------------------------
+    def refresh_models(self):
+        self.model_combo.clear()
+        for path in list_models(self.engine.settings.model_dir()):
+            self.model_combo.addItem(model_label(path), path)
+        if self.model_combo.count() == 0:
+            self.model_combo.addItem("(žádný model – spusťte nastroje\\priprav_flashku.bat)", None)
+        idx = self.model_combo.findData(self.engine.model_path)
+        self.model_combo.setCurrentIndex(max(0, idx))
+        problem = self.engine.check()
+        self._on_status("missing" if problem else self.engine.state,
+                        (problem.splitlines()[0] if problem else
+                         "Vypnuto · %s (načte se při prvním dotazu)" % self.engine.model_name()))
+
+    def _model_chosen(self, index):
+        path = self.model_combo.itemData(index)
+        if path:
+            self.engine.set_model(path)
+            if self.engine.settings.get("ai_preload", True):
+                self.engine.preload()
+
+    # ---- klávesy ---------------------------------------------------------
     def eventFilter(self, obj, event):
-        if obj is self.input and event.type() == QtCore.QEvent.Type.KeyPress \
+        if obj in (getattr(self, "input", None), getattr(self, "task", None)) and event.type() == QtCore.QEvent.Type.KeyPress \
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) \
                 and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.send()
+            if obj is self.input:
+                self.send()
+            else:
+                self.write_from_task()
             return True
         return super().eventFilter(obj, event)
 
+    def _ready_to_ask(self):
+        if self.engine.busy:
+            return False
+        problem = self.engine.check()
+        if problem:
+            QtWidgets.QMessageBox.warning(self, "AI model není k dispozici", problem)
+            return False
+        return True
+
+    # ---- zadání / diagram -> program ----------------------------------------
+    def write_from_task(self):
+        task = self.task.toPlainText().strip()
+        diagram = ""
+        if self.use_diagram.isChecked() and self.diagram_getter:
+            diagram = self.diagram_getter()
+        if not task and not diagram:
+            self.prog_info.setText("Napište zadání (nebo zaškrtněte vývojový diagram).")
+            return
+        self.generate_program(task=task, diagram=diagram, title="zadani.py")
+
+    def generate_program(self, task="", diagram="", draft="", title="program.py"):
+        if not self._ready_to_ask():
+            return False
+        parts = []
+        if diagram:
+            parts.append("Napiš program v Pythonu přesně podle tohoto vývojového diagramu. Zachovej pořadí "
+                         "kroků, podmínky i cykly. Čísla v hranatých závorkách jsou čísla bloků.\n\n" + diagram)
+        if task:
+            parts.append(("Zadání úlohy:\n" if diagram else "Napiš program v Pythonu podle zadání:\n") + task)
+        if draft:
+            parts.append("Automatický převod diagramu už připravil tento návrh. Řádky s TODO obsahují slovní "
+                         "popis z bloků – převeď je na správný kód a zbytek ponech:\n```python\n%s```" % draft)
+        messages = [{"role": "system", "content": PROGRAM_PROMPT},
+                    {"role": "user", "content": "\n\n".join(parts)}]
+        self._mode = "program"
+        self._prog = {"messages": messages, "attempt": 0, "title": title, "t0": time.time()}
+        self._answer = ""
+        self.preview.clear()
+        self.tabs.setCurrentIndex(0)
+        self.write_btn.setEnabled(False)
+        self.prog_stop.setEnabled(True)
+        self.prog_info.setText("Píšu program…" if self.engine.running() else
+                               "Načítám model a píšu program… (první načtení z flashky chvíli trvá)")
+        self.engine.ask(messages, temperature=0.1, max_tokens=int(self.engine.settings.get("ai_max_tokens", 2048)))
+        return True
+
+    def _program_finished(self, ok, error):
+        prog = self._prog
+        self.write_btn.setEnabled(True)
+        self.prog_stop.setEnabled(False)
+        if not ok or not self._answer.strip():
+            self.prog_info.setText("Program se nepodařilo napsat: %s" % (error or "odpověď přerušena"))
+            self._mode = "chat"
+            return
+        code = last_code_block(self._answer) or self._answer.strip()
+        try:
+            compile(code, prog["title"], "exec")
+        except SyntaxError as exc:
+            if prog["attempt"] < self.MAX_FIX_ATTEMPTS:
+                prog["attempt"] += 1
+                prog["messages"] += [
+                    {"role": "assistant", "content": self._answer},
+                    {"role": "user", "content": "Kód obsahuje syntaktickou chybu: %s (řádek %s). Oprav ji a vrať "
+                                                "celý opravený program v jednom bloku ```python." % (exc.msg, exc.lineno)}]
+                self.prog_info.setText("Opravuji syntaktickou chybu (pokus %d)…" % prog["attempt"])
+                self._answer = ""
+                self.preview.clear()
+                self.write_btn.setEnabled(False)
+                self.prog_stop.setEnabled(True)
+                self.engine.ask(prog["messages"], temperature=0.1,
+                                max_tokens=int(self.engine.settings.get("ai_max_tokens", 2048)))
+                return
+            self.prog_info.setText("Pozor: kód stále obsahuje syntaktickou chybu (%s), zkontrolujte ho." % exc.msg)
+        else:
+            speed = " · %.1f tok/s" % self.engine.last_speed if self.engine.last_speed else ""
+            fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
+            self.prog_info.setText("Hotovo za %.0f s%s · syntaxe v pořádku%s. Program je v editoru – spusťte ho F5."
+                                   % (time.time() - prog["t0"], speed, fixed))
+        self._mode = "chat"
+        self.program_ready.emit(code.rstrip() + "\n", prog["title"])
+
+    # ---- chat ------------------------------------------------------------
     def _editor_context(self):
         ed = self.editor.current()
         if ed is None:
@@ -402,11 +649,7 @@ class AIPane(QtWidgets.QWidget):
         self.send(prompt, force_context=True)
 
     def send(self, text=None, force_context=False):
-        if self.engine.busy:
-            return
-        problem = self.engine.check()
-        if problem:
-            QtWidgets.QMessageBox.warning(self, "AI model není k dispozici", problem)
+        if not self._ready_to_ask():
             return
         question = text if isinstance(text, str) else self.input.toPlainText().strip()
         if not question:
@@ -418,7 +661,9 @@ class AIPane(QtWidgets.QWidget):
         self.messages.append(("user", full))
         self.display.append(("user", question + ("\n\n(přiložen kód z editoru)" if context else "")))
         self._answer = ""
+        self._mode = "chat"
         self.display.append(("assistant", ""))
+        self.tabs.setCurrentIndex(1)
         self.send_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.engine.ask(self._payload())
@@ -435,22 +680,32 @@ class AIPane(QtWidgets.QWidget):
             total += len(text)
         return [{"role": "system", "content": SYSTEM_PROMPT}] + msgs
 
-    # ---- odpověď -------------------------------------------------------
+    # ---- odpověď -----------------------------------------------------------
     def _on_token(self, text):
         self._answer += text
-        if self.display and self.display[-1][0] == "assistant":
+        if self._mode == "program":
+            c = self.preview.textCursor()
+            c.movePosition(QtGui.QTextCursor.MoveOperation.End)
+            c.insertText(text)
+            self.preview.setTextCursor(c)
+            self.preview.ensureCursorVisible()
+        elif self.display and self.display[-1][0] == "assistant":
             self.display[-1] = ("assistant", self._answer)
 
     def _on_finished(self, ok, error):
+        if self._mode == "program":
+            self._program_finished(ok, error)
+            return
         self.timer.stop()
         if self._answer:
             self.messages.append(("assistant", self._answer))
         elif self.messages and self.messages[-1][0] == "user":
             self.messages.pop()  # dotaz bez odpovědi se modelu znovu neposílá
-        if not ok:
-            self.display[-1] = ("error", error)
-        elif not self._answer:
-            self.display[-1] = ("error", "(odpověď přerušena)")
+        if self.display:
+            if not ok:
+                self.display[-1] = ("error", error)
+            elif not self._answer:
+                self.display[-1] = ("error", "(odpověď přerušena)")
         self.send_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.render()
@@ -505,12 +760,15 @@ class AIPane(QtWidgets.QWidget):
 
     def ask_about_selection(self):
         """Ctrl+Shift+A v editoru."""
+        self.tabs.setCurrentIndex(1)
         self.input.setFocus()
         if not self.input.toPlainText().strip():
             self.input.setPlainText("Vysvětli, co dělá tento kód.")
 
     def set_scheme(self, t):
         self.scheme = t
-        self.input.setStyleSheet("QPlainTextEdit {{ border: 1px solid {border}; border-radius: 4px; margin: 2px 4px; }}"
-                                 "QPlainTextEdit:focus {{ border-color: {accent}; }}".format(**t))
+        style = ("QPlainTextEdit {{ border: 1px solid {border}; border-radius: 4px; margin: 2px 4px; }}"
+                 "QPlainTextEdit:focus {{ border-color: {accent}; }}".format(**t))
+        for w in (self.input, self.task, self.preview):
+            w.setStyleSheet(style)
         self.render()

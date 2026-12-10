@@ -18,6 +18,8 @@ from .config import Settings
 from .editor import EditorStack
 from .console import Interpreter, ConsoleWidget
 from .ai import AIEngine, AIPane
+from .flowchart import FlowchartPane
+from . import codegen
 from .panes import (VariableExplorer, HelpPane, PlotsPane, FilesPane, HistoryPane,
                     LogPane, QtLogHandler)
 
@@ -62,8 +64,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.log_pane = LogPane(log_handler)
         self.ai_engine = AIEngine(self.settings, self)
         self.ai = AIPane(self.ai_engine, self.editor, self.interp, self.t)
+        self.flow = FlowchartPane(self.t)
+        self.ai.diagram_getter = lambda: codegen.describe(self.flow.to_dict())
 
-        self.setCentralWidget(self._wrap("Editor", self.editor))
+        self.center = QtWidgets.QTabWidget()
+        self.center.setDocumentMode(True)
+        self.center.addTab(self.editor, "Editor")
+        self.center.addTab(self.flow, "Vývojový diagram")
+        self.setCentralWidget(self.center)
         self.docks = {}
         top = [("help", "Nápověda", self.help), ("variables", "Průzkumník proměnných", self.variables),
                ("plots", "Grafy", self.plots), ("files", "Soubory", self.files),
@@ -86,12 +94,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.console.execution_finished.connect(self._after_run)
         self.variables.reset_requested.connect(self.reset_namespace)
         self.interp.started.connect(lambda: self.act["stop"].setEnabled(True))
+        self.flow.code_ready.connect(self.open_generated)
+        self.flow.ai_requested.connect(self.diagram_to_ai)
+        self.ai.program_ready.connect(self.open_generated)
 
         self.apply_theme(self.t["name"])
         self._restore_window()
         if not self.editor.restore_session():
             self.editor.new_file()
         self._on_file_changed(self.editor.current())
+
+        if self.settings.get("ai_preload", True):
+            # model se začne načítat hned, aby první odpověď byla rychlá
+            QtCore.QTimer.singleShot(1500, self.ai_engine.preload)
 
         self.autosave_timer = QtCore.QTimer(self)
         self.autosave_timer.setInterval(30_000)
@@ -108,18 +123,6 @@ class MainWindow(QtWidgets.QMainWindow):
             log.info("Používá se Python z tohoto PC: %s", sys.executable)
 
     # ---- stavba okna ------------------------------------------------------
-    def _wrap(self, title, widget):
-        """Editor ve Spyderu má nadpis panelu – uděláme totéž."""
-        box = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(box)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        self._editor_title = QtWidgets.QLabel(" " + title)
-        self._editor_title.setFixedHeight(26)
-        lay.addWidget(self._editor_title)
-        lay.addWidget(widget)
-        return box
-
     def _dock(self, key, title, widget):
         dock = QtWidgets.QDockWidget(title, self)
         dock.setObjectName("dock_" + key)
@@ -196,6 +199,9 @@ class MainWindow(QtWidgets.QMainWindow):
         A("reset_ns", "&Odstranit všechny proměnné", self.reset_namespace)
         A("help_obj", "Nápověda k &objektu", self.inspect_current, "Ctrl+I")
         A("ai_ask", "Zeptat se &AI na kód", self.ask_ai, "Ctrl+Shift+A")
+        A("ai_task", "Napsat program ze &zadání…", self.ask_task, "Ctrl+Shift+Z")
+        A("diagram", "&Vývojový diagram", lambda: self.center.setCurrentWidget(self.flow), "Ctrl+D")
+        A("diagram_code", "Vytvořit &kód z diagramu", self.flow.generate, "F6")
         A("ai_stop", "&Vypnout AI model (uvolnit paměť)", self.ai_engine.stop_server)
         A("layout", "Výchozí &rozložení panelů", self.reset_layout)
         A("theme_dark", "&Tmavý motiv", lambda: self.apply_theme("dark"))
@@ -249,6 +255,10 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction(self.act["help_obj"])
 
         m = mb.addMenu("&AI")
+        m.addAction(self.act["ai_task"])
+        m.addAction(self.act["diagram"])
+        m.addAction(self.act["diagram_code"])
+        m.addSeparator()
         m.addAction(self.act["ai_ask"])
         m.addAction(self.act["ai_stop"])
 
@@ -320,11 +330,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.t = theme.THEMES[name]
         self.settings.set("theme", name)
         QtWidgets.QApplication.instance().setStyleSheet(theme.stylesheet(self.t))
-        self._editor_title.setStyleSheet("background: %s; border-bottom: 1px solid %s; padding-left: 4px;"
-                                         % (self.t["panel"], self.t["border"]))
         self.editor.set_scheme(self.t)
         self.console.set_scheme(self.t)
         self.ai.set_scheme(self.t)
+        self.flow.set_scheme(self.t)
         self.act["theme_dark"].setChecked(name == "dark")
         self.act["theme_light"].setChecked(name == "light")
 
@@ -398,6 +407,26 @@ class MainWindow(QtWidgets.QMainWindow):
         if word:
             self.help.show_help(word)
             self.docks["help"].raise_()
+
+    def open_generated(self, code, title):
+        """Hotový program (z diagramu nebo od AI) otevře v editoru jako nový soubor."""
+        ed = self.editor.new_file(code, title=title)
+        ed.document().setModified(True)
+        self.center.setCurrentWidget(self.editor)
+        ed.setFocus()
+        log.info("Vytvořen program %s (%d řádků)", ed.display_name(), code.count("\n"))
+
+    def diagram_to_ai(self, description, draft):
+        self.docks["ai"].show()
+        self.docks["ai"].raise_()
+        task = self.ai.task.toPlainText().strip()  # případné slovní zadání pomůže AI s kontextem
+        self.ai.generate_program(task=task, diagram=description, draft=draft, title="diagram.py")
+
+    def ask_task(self):
+        self.docks["ai"].show()
+        self.docks["ai"].raise_()
+        self.ai.tabs.setCurrentIndex(0)
+        self.ai.task.setFocus()
 
     def ask_ai(self):
         self.docks["ai"].show()

@@ -35,6 +35,16 @@ class Handler(BaseHTTPRequestHandler):
         tokens = list(ANSWER)
         if "POMALU" in last:
             tokens = ["slovo "] * 400
+        elif "syntaktickou chybu" in last:
+            tokens = ["```python\n", "a = int(input('a: '))\n", "print(a * 2)\n", "```"]
+        elif "ROZBITÝ" in last:
+            tokens = ["```python\n", "a = int(input('a: ')\n", "print(a * 2)\n", "```"]
+        elif "vývojového diagramu" in last:
+            assert "Rozhodnutí" in last or "Příkaz" in last
+            tokens = ["```python\n", "r = float(input('r: '))\n", "print(3.14 * r * r)\n", "```"]
+        elif "zadání" in last.lower():
+            tokens = ["```python\n", "# největší ze tří čísel\n", "a = int(input('a: '))\n",
+                      "b = int(input('b: '))\n", "c = int(input('c: '))\n", "print(max(a, b, c))\n", "```"]
         for tok in tokens:
             chunk = {"choices": [{"delta": {"content": tok}}]}
             self.wfile.write(("data: %s\n\n" % json.dumps(chunk)).encode())

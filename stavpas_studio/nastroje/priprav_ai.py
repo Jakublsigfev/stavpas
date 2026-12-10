@@ -4,8 +4,9 @@
 Spouští se z priprav_flashku.bat na PC s internetem. Používá jen standardní
 knihovnu Pythonu. Vše se ukládá do složek ai\\llama a model vedle aplikace.
 
-    python priprav_ai.py              # model Qwen2.5-Coder 1.5B (~1,1 GB), doporučeno
-    python priprav_ai.py --maly       # model Qwen2.5-Coder 0.5B (~0,4 GB) pro slabší PC
+    python priprav_ai.py              # 7B přesný (~4,7 GB) + 3B rychlý (~2 GB) – doporučeno pro 16 GB RAM
+    python priprav_ai.py --rychly     # jen 3B (~2 GB)
+    python priprav_ai.py --maly       # jen 1.5B (~1 GB) pro slabé PC s 8 GB RAM
     python priprav_ai.py --jen-server # jen llama-server, model zkopírujete ručně
 """
 
@@ -22,11 +23,18 @@ SERVER_DIR = os.path.join(APP_DIR, "ai", "llama")
 MODEL_DIR = os.path.join(APP_DIR, "model")
 TMP_DIR = os.path.join(APP_DIR, "data", "tmp")
 
+HF = "https://huggingface.co/"
+# Pro každý model víc zdrojů – použije se první, který funguje.
 MODELS = {
-    "stredni": ("https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/"
-                "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"),
-    "maly": ("https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/"
-             "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"),
+    "presny": ("qwen2.5-coder-7b-instruct-q4_k_m.gguf", [
+        HF + "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+        HF + "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf"]),
+    "rychly": ("qwen2.5-coder-3b-instruct-q4_k_m.gguf", [
+        HF + "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+        HF + "bartowski/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf"]),
+    "maly": ("qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", [
+        HF + "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+        HF + "bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf"]),
 }
 RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
 
@@ -98,22 +106,36 @@ def get_server():
 
 def get_model(size):
     os.makedirs(MODEL_DIR, exist_ok=True)
-    existing = [f for f in os.listdir(MODEL_DIR) if f.endswith(".gguf")]
-    if existing:
-        print("Model už je na flashce:", ", ".join(existing))
+    name, urls = MODELS[size]
+    dest = os.path.join(MODEL_DIR, name)
+    if os.path.exists(dest):
+        print("Model už je na flashce:", name)
         return
-    url = MODELS[size]
-    dest = os.path.join(MODEL_DIR, url.rsplit("/", 1)[-1])
-    print("Stahuji model %s…" % os.path.basename(dest))
-    _download(url, dest)
-    print("Model uložen do", dest)
+    for url in urls:
+        print("Stahuji model %s…" % name)
+        try:
+            _download(url, dest)
+            print("Model uložen do", dest)
+            return
+        except Exception as exc:  # zkusí další zdroj
+            print("  nepodařilo se (%s), zkouším jiný zdroj…" % exc)
+            if os.path.exists(dest + ".part"):
+                os.remove(dest + ".part")
+    raise SystemExit("Model %s se nepodařilo stáhnout. Zkopírujte soubor .gguf ručně do %s" % (name, MODEL_DIR))
 
 
 def main(argv):
     os.makedirs(TMP_DIR, exist_ok=True)
     get_server()
     if "--jen-server" not in argv:
-        get_model("maly" if "--maly" in argv else "stredni")
+        if "--maly" in argv:
+            sizes = ["maly"]
+        elif "--rychly" in argv:
+            sizes = ["rychly"]
+        else:
+            sizes = ["rychly", "presny"]
+        for size in sizes:
+            get_model(size)
     print("\nAI je připravená. Model se spustí při prvním dotazu v panelu AI asistent.")
 
 

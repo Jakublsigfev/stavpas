@@ -6,7 +6,8 @@
   "ai_context": 4096,
   "ai_threads": 0,
   "ai_temperature": 0.3,
-  "ai_max_tokens": 1024,
+  "ai_max_tokens": 2048,
   "ai_start_timeout": 180,
-  "recent_files": []
+  "recent_files": [],
+  "ai_preload": true
 }

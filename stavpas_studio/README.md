@@ -26,34 +26,68 @@ Běží na Windows přímo z flashky, bez instalace.
 - **Grafy**: obrázky z matplotlibu se po spuštění zobrazí v panelu Grafy, lze je uložit jako PNG.
 - **Soubory**: průzkumník složky projektů na flashce.
 - **Historie** příkazů a **Log** aplikace.
-- **AI asistent s lokálním modelem** (viz níže): běží přímo z flashky, bez internetu.
+- **Vývojový diagram → kód** a **slovní zadání → kód** s lokální AI (viz níže), bez internetu.
 - Tmavý a světlý motiv, panely lze přesouvat, vytahovat a skrývat (Zobrazit → Panely).
 - Neuložené soubory se každých 30 s a při zavření ukládají na flashku a při dalším spuštění se obnoví.
 
+## Hlavní účel: z vývojového diagramu nebo slovního zadání správný program v Pythonu
+
+### Vývojový diagram → kód (záložka **Vývojový diagram**, `Ctrl+D`)
+
+![Vývojový diagram](docs/diagram.png)
+
+- Bloky: **Začátek, Vstup, Příkaz, Rozhodnutí, Výstup, Konec**. Když je vybraný blok, nový se
+  umístí pod něj a rovnou se spojí šipkou. Z rozhodnutí je první šipka **ANO**, druhá **NE**
+  (dvojklik na šipku je prohodí). Šipky se dají kreslit i tažením pravým tlačítkem myši.
+- Dvojklik upraví text bloku. Píše se školní zápis: `a, b` / `s ← a + b` / `i ≤ n` /
+  `x mod 2 = 0` / `"Součet:", s`. Převede se na Python (`←` na `=`, `=` v podmínce na `==`,
+  `mod` na `%`, `div` na `//`, `≤` na `<=`, `x++` na `x += 1` …).
+- **▶ Vytvořit kód z diagramu** (`F6`) převede diagram **okamžitě a bez AI**, podle pevných
+  pravidel: rozhodnutí se spojenými větvemi → `if / elif / else`, rozhodnutí s návratem →
+  `while`, šipka zpět z rozhodnutí na konci → `while True: … break`, výskok z cyklu uprostřed →
+  `break`. Je to tedy rychlé a vždy to přesně odpovídá diagramu.
+- Bloky se slovním popisem (např. „spočítej obsah kruhu“) se označí červeně a jen ty dopíše AI.
+  Diagram, který strukturovaně převést nejde, napíše celý AI.
+- Diagram se průběžně ukládá na flashku a lze ho uložit jako `.diagram.json` nebo PNG.
+
+![Kód z diagramu](docs/diagram_kod.png)
+
+### Slovní zadání → kód (panel **AI asistent → Zadání → program**, `Ctrl+Shift+Z`)
+
+- Vložíte zadání, kliknete **▶ Napsat program** (`Ctrl+Enter`). Kód se během psaní zobrazuje
+  a hotový program se otevře v editoru jako nový soubor. Spustíte ho klávesou `F5`.
+- Zaškrtnutím *Přidat i vývojový diagram* dostane AI zadání i diagram zároveň.
+- Program se po napsání automaticky zkontroluje. Při syntaktické chybě ji AI sama opraví
+  (až 2 pokusy).
+- AI má pevné pokyny pro školní úlohy: `input()` s převodem typu, `print()`, jen standardní
+  knihovna, ošetření okrajových případů, komentáře česky, odpověď jen kódem (rychlejší).
+
 ## Lokální AI model
 
-Panel **AI asistent** (vedle Proměnných, nebo `Ctrl+Shift+A`) je chat s jazykovým modelem,
-který běží přímo na počítači z flashky. Nic se neposílá na internet.
+- Běží přes [llama.cpp](https://github.com/ggml-org/llama.cpp) (`ai\llama\llama-server.exe`)
+  jen na procesoru, grafická karta není potřeba. Vše je na flashce, internet není potřeba.
+- Modely (Qwen2.5-Coder Instruct, GGUF Q4_K_M), přepínají se v panelu AI:
 
-![AI asistent](docs/ai_asistent.png)
+| Model | Velikost | RAM | Odhad na CPU 3,4 GHz | Použití |
+|---|---|---|---|---|
+| 7B – přesný (výchozí) | 4,7 GB | ~6 GB | 4–8 tokenů/s, program na 30 řádků ≈ 1 min | nejvyšší správnost |
+| 3B – rychlý | 2,0 GB | ~3 GB | 10–18 tokenů/s, ≈ 20–30 s | rychlé úlohy |
+| 1.5B (`--maly`) | 1,0 GB | ~2 GB | 20–35 tokenů/s | slabé PC |
 
-- **Model**: Qwen2.5-Coder 1.5B Instruct ve formátu GGUF (kvantizace Q4_K_M, asi 1,1 GB),
-  specializovaný na programování. Pro slabší PC je k dispozici 0.5B (asi 0,4 GB).
-- **Běhové prostředí**: [llama.cpp](https://github.com/ggml-org/llama.cpp), program `llama-server.exe`
-  ve složce `ai\llama`. Je to hotový program pro Windows, nic se nepřekládá ani neinstaluje.
-- Server se spustí až při prvním dotazu (načtení modelu z flashky trvá podle rychlosti USB
-  desítky sekund) a poslouchá jen na `127.0.0.1`. Při zavření aplikace se ukončí. Na Windows
-  je navíc v Job objektu, takže skončí i při pádu aplikace a flashku jde bezpečně odpojit.
-  Menu **AI → Vypnout AI model** uvolní paměť dřív.
-- Rychlé akce: **Vysvětli kód**, **Najdi chybu** (přiloží i poslední chybu z konzole),
-  **Okomentuj**, **Vylepši**. Tlačítkem **Vložit kód do editoru** se blok kódu z odpovědi vloží na místo kurzoru.
-- Zaškrtnutím *Přiložit kód z editoru* se modelu pošle vybraný text, nebo celý aktuální soubor.
-- Nastavení v `config\default_config.json`: `ai_model_file` (jiný soubor .gguf ze složky `model`),
-  `ai_context`, `ai_threads`, `ai_temperature`, `ai_max_tokens`, `ai_start_timeout`.
-- Požadavky: asi 2 GB volné RAM, procesor x64 s AVX2 (běžné od roku 2013). Grafická karta není potřeba.
+  Rychlosti jsou odhad, skutečná rychlost se po každé odpovědi zobrazí v panelu (tok/s).
+- Model se začne načítat na pozadí hned po spuštění aplikace (`ai_preload`), takže je při prvním
+  dotazu připravený. Načtení 7B z flashky trvá podle rychlosti USB asi 1–3 minuty.
+- Server poslouchá jen na `127.0.0.1`. Ukončí se s aplikací a na Windows i při jejím pádu
+  (Job objekt), takže flashku jde bezpečně odpojit. **AI → Vypnout AI model** uvolní paměť.
+- Panel AI má i **Chat** s tlačítky *Vysvětli kód*, *Najdi chybu* (přiloží poslední chybu
+  z konzole), *Okomentuj*, *Vylepši* a *Vložit kód do editoru*.
+- Nastavení v `config\default_config.json`: `ai_model_file`, `ai_preload`, `ai_context`,
+  `ai_threads`, `ai_temperature`, `ai_max_tokens`, `ai_start_timeout`.
 
-Implementace: `stavpas_core/ai.py` (spouštění serveru, streamování odpovědi přes OpenAI-kompatibilní
-API llama.cpp, panel). Testy `tests/test_ai.py` běží proti náhradě serveru `tests/fake_llama_server.py`.
+Implementace: `stavpas_core/codegen.py` (převod diagramu bez AI), `stavpas_core/flowchart.py`
+(editor diagramů), `stavpas_core/ai.py` (server, model, zadání → program). Testy:
+`tests/test_codegen.py` (vygenerovaný kód se spouští a kontroluje výstup), `tests/test_flowchart_gui.py`,
+`tests/test_ai.py` (proti náhradě serveru `tests/fake_llama_server.py`).
 
 ## Přenositelnost (běh z USB)
 
@@ -108,8 +142,9 @@ Test `tests/test_portable.py` ověřuje, že po zapnutí přenosného režimu v�
 2. Stáhněte **WinPython** (stačí verze „dot“) z <https://winpython.github.io> a rozbalte ho do
    složky `stavpas_studio\python` na flashce. Rozbalení je jen kopírování souborů, nic se neinstaluje.
 3. Spusťte `nastroje\priprav_flashku.bat`. Stáhne PySide6 a matplotlib do složky
-   `stavpas_studio\lib`, program llama.cpp do `ai\llama` a AI model do `model` (vše na flashku,
-   celkem asi 1,6 GB). Pro slabší PC spusťte `nastroje\priprav_flashku.bat --maly`.
+   `stavpas_studio\lib`, program llama.cpp do `ai\llama` a AI modely 7B a 3B do `model`
+   (vše na flashku, celkem asi 7 GB – flashka aspoň 16 GB, ideálně USB 3).
+   Jen rychlý model: `nastroje\priprav_flashku.bat --rychly`, pro slabé PC `--maly`.
    Model lze také zkopírovat ručně: jakýkoli soubor `.gguf` vložený do složky `model`.
 4. Hotovo. Aplikace se spouští souborem `start.bat`.
 

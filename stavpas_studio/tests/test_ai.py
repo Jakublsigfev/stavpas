@@ -94,3 +94,39 @@ def test_markdown_and_code_block():
     assert "<b>tučně</b>" in out and "<pre" in out and "print(1 &lt; 2)" in out
     assert ai.last_code_block(text) == "print(1 < 2)"
     assert ai.last_code_block("bez kódu") is None
+
+
+def test_program_from_task(win):
+    win.ai.task.setPlainText("Program načte tři čísla a vypíše největší.")
+    win.ai.write_from_task()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    ed = win.editor.current()
+    assert ed.display_name().startswith("zadani")
+    assert "print(max(a, b, c))" in ed.toPlainText()
+    assert "syntaxe v pořádku" in win.ai.prog_info.text()
+
+
+def test_program_syntax_error_is_fixed_automatically(win):
+    win.ai.task.setPlainText("ROZBITÝ program")
+    win.ai.write_from_task()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    code = win.editor.current().toPlainText()
+    compile(code, "x", "exec")
+    assert "print(a * 2)" in code
+    assert "opraveno 1×" in win.ai.prog_info.text()
+
+
+def test_diagram_with_free_text_goes_to_ai(win):
+    flow = win.flow
+    flow.from_dict({"nodes": [{"id": 1, "type": "start", "text": ""}, {"id": 2, "type": "input", "text": "r"},
+                              {"id": 3, "type": "process", "text": "spočítej obsah kruhu"},
+                              {"id": 4, "type": "output", "text": "obsah"}, {"id": 5, "type": "end", "text": ""}],
+                    "edges": [{"src": 1, "dst": 2}, {"src": 2, "dst": 3}, {"src": 3, "dst": 4},
+                              {"src": 4, "dst": 5}], "input_type": "float"})
+    win.ai.task.clear()
+    flow.generate()
+    assert flow.nodes[3].problem
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    ed = win.editor.current()
+    assert ed.display_name().startswith("diagram")
+    assert "3.14 * r * r" in ed.toPlainText()

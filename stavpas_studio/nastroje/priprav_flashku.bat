@@ -19,7 +19,7 @@ echo.
 if errorlevel 1 goto :selhalo
 echo.
 echo Lokalni AI: stahuji llama-server a model do slozek ai a model na flashce...
-echo (parametr --maly stahne mensi model pro slabsi PC)
+echo Vychozi: model 7B (presny) a 3B (rychly), celkem asi 7 GB. Jen 3B: parametr --rychly
 "%PY%" "%APPDIR%\nastroje\priprav_ai.py" %*
 if errorlevel 1 goto :selhalo
 echo.

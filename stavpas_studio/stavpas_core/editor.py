@@ -434,9 +434,17 @@ class EditorStack(QtWidgets.QWidget):
         ed.setFocus()
         return ed
 
-    def new_file(self, text=None):
+    def new_file(self, text=None, title=None):
         self._untitled += 1
-        title = "bez_nazvu%d.py" % self._untitled
+        if title:
+            existing = {e.display_name() for e in self.editors()}
+            base, ext = os.path.splitext(title)
+            n = 1
+            while title in existing:
+                n += 1
+                title = "%s_%d%s" % (base, n, ext)
+        else:
+            title = "bez_nazvu%d.py" % self._untitled
         if text is None:
             text = ('# -*- coding: utf-8 -*-\n"""\nVytvořeno v Stavpas Studio.\n"""\n\n'
                     "# %% Buňka 1\nprint(\"Ahoj z flashky!\")\n")
