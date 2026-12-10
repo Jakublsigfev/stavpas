@@ -176,7 +176,7 @@ def test_program_is_tested_and_fixed(win):
 
 def test_command_uses_draft_model_and_batch_threads(win, tmp_path):
     eng = win.ai_engine
-    old = eng.model_path
+    old, old_port = eng.model_path, eng.port
     main = tmp_path / "qwen2.5-coder-7b-instruct-q4_k_m.gguf"
     draft = tmp_path / "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
     main.write_bytes(b"x" * 10)
@@ -188,12 +188,12 @@ def test_command_uses_draft_model_and_batch_threads(win, tmp_path):
         eng._no_draft = True
         assert "-md" not in eng.command()
     finally:
-        eng.model_path, eng._no_draft = old, False
+        eng.model_path, eng.port, eng._no_draft = old, old_port, False
 
 
 def test_command_uses_apple_gpu_on_mac(win, tmp_path, monkeypatch):
     eng = win.ai_engine
-    old = eng.model_path
+    old, old_port = eng.model_path, eng.port
     main = tmp_path / "qwen2.5-coder-7b-instruct-q4_k_m.gguf"
     main.write_bytes(b"x" * 10)
     (tmp_path / "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf").write_bytes(b"x")
@@ -205,4 +205,33 @@ def test_command_uses_apple_gpu_on_mac(win, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         assert "-ngl" not in eng.command()
     finally:
-        eng.model_path = old
+        eng.model_path, eng.port = old, old_port
+
+
+def test_time_limit_stops_unfinished_answer(win):
+    win.ai_engine.settings.set("ai_time_limit", 1)
+    try:
+        win.ai.task.setPlainText("POMALU napiš program")
+        win.ai.write_from_task()
+        _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+        assert "nestihl dopsat" in win.ai.prog_info.text()
+    finally:
+        win.ai_engine.settings.set("ai_time_limit", 240)
+
+
+def test_no_retry_when_it_would_not_fit_in_time_limit(win, monkeypatch):
+    monkeypatch.setattr(win.ai, "_time_for_retry", lambda: False)
+    tabs_before = win.editor.tabs.count()
+    win.ai.task.setPlainText("SOUČIN dvou čísel")
+    win.ai.write_from_task()
+    _wait(lambda: not win.ai_engine.busy and win.ai._mode == "chat")
+    info = win.ai.prog_info.text()
+    assert "nestihla" in info and "testy 0/2" in info
+    assert win.editor.tabs.count() == tabs_before + 1      # program je přesto v editoru
+
+
+def test_time_estimate_for_retry(win):
+    win.ai._prog = {"t0": time.time() - 200, "rounds": [50.0]}
+    assert not win.ai._time_for_retry()                    # 200 + 57,5 > 240
+    win.ai._prog = {"t0": time.time() - 100, "rounds": [50.0]}
+    assert win.ai._time_for_retry()

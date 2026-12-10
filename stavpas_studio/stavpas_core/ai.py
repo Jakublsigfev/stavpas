@@ -165,6 +165,7 @@ class AIEngine(QtCore.QObject):
         self._start_lock = threading.Lock()
         self._busy = False
         self._no_draft = False  # llama-server spekulativní dekódování nezvládl -> bez něj
+        self._ready = False     # server odpověděl na /health (model je načtený)
         self.last_speed = None  # tokeny za sekundu poslední odpovědi
         self.last_seconds = None
         self.state = "off"
@@ -259,11 +260,17 @@ class AIEngine(QtCore.QObject):
             return self._start_server_locked()
 
     def _start_server_locked(self):
-        if self.running():
+        if self.running() and self._ready:
             return True
+        if not self.running():
+            self._spawn_server()
+        return self._wait_until_ready()
+
+    def _spawn_server(self):
         problem = self.check()
         if problem:
             raise RuntimeError(problem)
+        self._ready = False
         self.port = _free_port()
         self._set("starting", "Načítám model %s…" % self.model_name())
         log.info("Spouštím AI server: %s", " ".join(self.command()))
@@ -276,6 +283,9 @@ class AIEngine(QtCore.QObject):
         finally:
             logfile.close()
         self._job = _kill_with_parent(self.proc.pid)
+
+    def _wait_until_ready(self):
+        # Přerušené čekání (Zastavit) nechá server dál načítat model; další dotaz počká tady.
         deadline = time.time() + float(self.settings.get("ai_start_timeout", 180))
         while time.time() < deadline:
             if self._cancel.is_set() and self._busy:
@@ -293,6 +303,7 @@ class AIEngine(QtCore.QObject):
             try:
                 with _OPENER.open("http://127.0.0.1:%d/health" % self.port, timeout=2) as r:
                     if r.status == 200:
+                        self._ready = True
                         self._set("ready", "Připraven · %s" % self.model_name())
                         log.info("AI server připraven na portu %d", self.port)
                         return True
@@ -310,6 +321,7 @@ class AIEngine(QtCore.QObject):
                 self.proc.kill()
             log.info("AI server ukončen")
         self.proc = None
+        self._ready = False
         self._set("off", "Vypnuto · %s" % self.model_name())
 
     # ---- dotazy ------------------------------------------------------
@@ -445,6 +457,9 @@ class AIPane(QtWidgets.QWidget):
         self.interp = interpreter
         self.scheme = scheme
         self.diagram_getter = None    # nastaví hlavní okno: vrací popis diagramu pro AI
+        self._limit_timer = QtCore.QTimer(self)
+        self._limit_timer.setSingleShot(True)
+        self._limit_timer.timeout.connect(self._on_time_limit)
         self.messages = []            # chat: (role, text) – posílá se modelu
         self.display = []             # chat: (role, text) – zobrazuje se
         self._answer = ""
@@ -646,7 +661,9 @@ class AIPane(QtWidgets.QWidget):
                     {"role": "user", "content": "\n\n".join(parts)}]
         self._mode = "program"
         self._prog = {"messages": messages, "attempt": 0, "title": title, "t0": time.time(),
-                      "draft": draft if mode == "check" else "", "mode": mode}
+                      "draft": draft if mode == "check" else "", "mode": mode, "rounds": [], "best": None}
+        # Časový limit na celou odpověď (výchozí 4 min): hlídá se i uprostřed psaní.
+        self._limit_timer.start(int(self.time_limit() * 1000))
         self._answer = ""
         self.preview.clear()
         self.tabs.setCurrentIndex(0)
@@ -657,7 +674,45 @@ class AIPane(QtWidgets.QWidget):
         self._ask_program(messages)
         return True
 
+    def time_limit(self):
+        return float(self.engine.settings.get("ai_time_limit", 240))
+
+    def _elapsed(self):
+        return time.time() - self._prog["t0"]
+
+    def _time_for_retry(self):
+        """Stihne se další oprava? Odhad = nejdelší dosavadní kolo (oprava má delší zadání) + 15 %."""
+        rounds = self._prog["rounds"]
+        estimate = 1.15 * max(rounds) if rounds else 0
+        return self._elapsed() + estimate <= self.time_limit()
+
+    def _on_time_limit(self):
+        if self._mode == "program" and self._prog and self.engine.busy:
+            self._prog["timed_out"] = True
+            self.engine.cancel()
+
+    def _keep_best(self, code, results):
+        """Zapamatuje si verzi, která zatím prošla nejvíc testy."""
+        passed = sum(r["stav"] == "ok" for r in results)
+        best = self._prog["best"]
+        if best is None or passed >= best[2]:
+            self._prog["best"] = (code, results, passed)
+
+    def _finish_best(self, reason):
+        prog = self._prog
+        best = prog["best"]
+        code, results, passed = best
+        fixed = " · opraveno %d×" % prog["attempt"] if prog["attempt"] else ""
+        if passed == len(results):
+            msg = "✔ Hotovo za %.0f s%s · testy %d/%d prošly%s." % (
+                self._elapsed(), self._speed(), passed, len(results), fixed)
+        else:
+            msg = ("Pozor: %s. Použita nejlepší verze – testy %d/%d prošly%s – zkontrolujte program:\n%s"
+                   % (reason, passed, len(results), fixed, failure_report(results)))
+        self._finish(code, msg, results)
+
     def _ask_program(self, messages):
+        self._prog["round_t0"] = time.time()
         self._answer = ""
         self.preview.clear()
         self.write_btn.setEnabled(False)
@@ -678,7 +733,25 @@ class AIPane(QtWidgets.QWidget):
         prog = self._prog
         self.write_btn.setEnabled(True)
         self.prog_stop.setEnabled(False)
+        prog["rounds"].append(time.time() - prog.get("round_t0", prog["t0"]))
+        if prog.get("timed_out"):
+            limit = "vypršel časový limit %.0f min" % (self.time_limit() / 60)
+            if prog["best"]:
+                self._finish_best(limit)
+                return
+            # první verze se nedopsala celá: použije se, jen když je blok kódu uzavřený
+            done = re.findall(r"```python[ \t]*\n(.*?)```", self._answer, re.S)
+            if done:
+                self._finish(done[-1], "Pozor: %s – program se dopsal, ale už se nestihl otestovat. "
+                                       "Zkontrolujte ho, příště zvolte rychlejší model." % limit)
+            else:
+                self._limit_timer.stop()
+                self._mode = "chat"
+                self.prog_info.setText("Program se do %s nestihl dopsat – zvolte rychlejší model (3B nebo 7B)."
+                                       % limit.replace("vypršel časový limit ", ""))
+            return
         if not ok or not self._answer.strip():
+            self._limit_timer.stop()
             self.prog_info.setText("Program se nepodařilo napsat: %s" % (error or "odpověď přerušena"))
             self._mode = "chat"
             return
@@ -688,7 +761,10 @@ class AIPane(QtWidgets.QWidget):
         try:
             compile(code, prog["title"], "exec")
         except SyntaxError as exc:
-            if prog["attempt"] < self.MAX_FIX_ATTEMPTS:
+            if prog["best"] and not self._time_for_retry():
+                self._finish_best("oprava by se nestihla do časového limitu")
+                return
+            if prog["attempt"] < self.MAX_FIX_ATTEMPTS and self._time_for_retry():
                 self._retry("Opravuji syntaktickou chybu",
                             "Kód obsahuje syntaktickou chybu: %s (řádek %s). Oprav ji a vrať celý opravený "
                             "program v bloku ```python a testy v bloku ```json." % (exc.msg, exc.lineno))
@@ -713,6 +789,10 @@ class AIPane(QtWidgets.QWidget):
         self.write_btn.setEnabled(True)
         passed = sum(r["stav"] == "ok" for r in results)
         prog["results"] = results
+        self._keep_best(prog["code"], results)
+        if passed < len(results) and prog["attempt"] < self.MAX_FIX_ATTEMPTS and not self._time_for_retry():
+            self._finish_best("další oprava by se nestihla do časového limitu %.0f min" % (self.time_limit() / 60))
+            return
         if passed < len(results) and prog["attempt"] < self.MAX_FIX_ATTEMPTS:
             self._retry("Testy %d/%d prošly, opravuji" % (passed, len(results)),
                         "Program jsem spustil s tvými testy a tyto neprošly:\n%s\n\nNajdi příčinu. Je-li chyba "
@@ -724,6 +804,9 @@ class AIPane(QtWidgets.QWidget):
         if passed == len(results):
             msg = "✔ Hotovo za %.0f s%s · testy %d/%d prošly%s. Program je v editoru – spusťte ho F5." % (
                 time.time() - prog["t0"], self._speed(), passed, len(results), fixed)
+        elif prog["best"] and prog["best"][2] > passed:
+            self._finish_best("ani po opravách neprošly všechny testy")
+            return
         else:
             msg = ("Pozor: testy %d/%d prošly%s – zkontrolujte program:\n%s"
                    % (passed, len(results), fixed, failure_report(results)))
@@ -731,6 +814,7 @@ class AIPane(QtWidgets.QWidget):
 
     def _finish(self, code, message, results=None):
         prog = self._prog
+        self._limit_timer.stop()
         self._mode = "chat"
         self.prog_info.setText(message)
         if results:
@@ -743,6 +827,7 @@ class AIPane(QtWidgets.QWidget):
 
     def _finish_check(self, code):
         prog = self._prog
+        self._limit_timer.stop()
         self._mode = "chat"
         took = "%.0f s%s" % (time.time() - prog["t0"], self._speed())
         if same_program(code, prog["draft"]):
