@@ -3,6 +3,8 @@
 Přenosné vývojové prostředí pro Python, vzhledem a ovládáním podobné Spyderu.
 Běží na Windows přímo z flashky, bez instalace.
 
+![Náhled okna](docs/nahled.png)
+
 ```
 +-----------------------------+------------------------------------------+
 |                             |  Nápověda | Proměnné | Grafy | Soubory   |
