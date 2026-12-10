@@ -17,4 +17,17 @@ fi
 
 # Aplikace běží dál i po zavření okna Terminálu.
 nohup "$PY" "$APPDIR/stavpas_studio.py" "$@" >"$DATA/logs/start.log" 2>&1 &
-echo "Stavpas Studio se spouští… Toto okno můžete zavřít."
+PID=$!
+echo "Stavpas Studio se spouští…"
+# Když aplikace hned skončí (např. chybí knihovny), ukáže se chyba tady, ne jen v logu.
+sleep 4
+if ! kill -0 "$PID" 2>/dev/null; then
+    echo
+    echo "Aplikace se nespustila:"
+    echo
+    cat "$DATA/logs/start.log"
+    echo
+    read -r -p "Stiskněte Enter…" _
+    exit 1
+fi
+echo "Toto okno můžete zavřít."
